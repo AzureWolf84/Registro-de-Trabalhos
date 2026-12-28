@@ -2,7 +2,9 @@
 
 Registro diário de trabalhos: atividades, evidências, selagem do dia, e-mail e relatórios.
 
-- App em `index.html`, sem servidor, sem etapa de build e sem dependências. `sw.js` guarda uma cópia para uso sem internet.
+- Sem servidor, sem etapa de build e sem dependências externas. `js/core.js` tem as regras e os dados; `js/ui.js`, as telas; `css/app.css`, o visual.
+- `sw.js` guarda uma cópia para uso sem internet. Nova versão: mudar `CACHE` em `sw.js` e `VERSAO_APP` em `js/core.js`.
+- Fontes Barlow e Barlow Condensed, licença OFL em `fontes/LICENSE.txt`.
 - Os dados ficam no navegador (IndexedDB) e, se autorizada, em uma pasta de backup escolhida pelo usuário.
 - Nenhum e-mail ou dado de trabalho entra no código: destinatários são definidos em Configurações.
 - Histórico de versões em `CHANGELOG.md`.

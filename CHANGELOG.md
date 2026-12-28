@@ -1,5 +1,12 @@
 # Histórico de versões
 
+## 1.7.0 (2026-12-28)
+- Visual novo em azul e laranja, com tema claro e escuro, e seis telas no lugar de onze.
+- Tela Hoje com o pátio do dia: cada atividade aparece no horário, sobre a jornada. Quatro indicadores e linha do tempo.
+- Calendário do mês com a situação de cada dia e faixa dos últimos sete dias.
+- "Selar" passou a se chamar "Fechar o dia"; a conferência explica em palavras o que mudou.
+- Barra inferior no tablet e no celular; menu que recolhe no computador.
+
 ## 1.6.0 (2026-12-28)
 - Sem imagens nem marca de empresa: o arquivo caiu de 660 KB para cerca de 150 KB.
 - Nome do remetente em Configurações, fora do código.
