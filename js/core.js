@@ -119,7 +119,7 @@ function criarTrava(nome){
   };
 }
 
-const VERSAO_APP='1.7.0';
+const VERSAO_APP='1.8.0';
 const DEF={id:'main',nome:'',
   para:[],
   cc:[],
@@ -145,6 +145,7 @@ function makeApp(store,now=()=>Date.now()){
     if(!c){c=structuredClone(DEF);await store.put('config',c);await log('config.init',{})}
     else if(!c.atalhos){c.atalhos=structuredClone(DEF.atalhos);await store.put('config',c);await log('config.migrar',{para:'E2'})}
     if(c.nome===undefined){c.nome=DEF.nome;await store.put('config',c)}
+    if(!Array.isArray(c.rotinas)){c.rotinas=[];await store.put('config',c)}
     if(!c.tiposDoc){c.tiposDoc=structuredClone(DEF.tiposDoc);await store.put('config',c);await log('config.migrar',{para:'tiposDoc'})}
     if(!c.modeloEmail){c.modeloEmail=structuredClone(DEF.modeloEmail);await store.put('config',c)}
     return c;
@@ -187,6 +188,41 @@ function makeApp(store,now=()=>Date.now()){
     const u=await ultimoSelado();
     if(u&&k<u)throw new Error('Dia '+brDate(k)+' é anterior ao último dia fechado ('+brDate(u)+'): use retificação.');
   }
+  const PRIOR=['Baixa','Normal','Alta'];
+  const HORA=/^([01]\d|2[0-3]):[0-5]\d$/;
+  // Documentos: o primeiro fica em docTipo/docNum, como sempre; os demais, em docsExtra.
+  const docsDe=a=>[...(a.docNum?[{tipo:a.docTipo,num:a.docNum}]:[]),...(Array.isArray(a.docsExtra)?a.docsExtra:[])];
+  const docsTxt=a=>docsDe(a).map(d=>d.tipo+' '+d.num);
+  // "45", "1h", "1h30" ou "1:30" em minutos.
+  function lerDuracao(v){
+    if(v===undefined||v===null||v==='')return undefined;
+    const t=String(v).trim().toLowerCase().replace(/\s+/g,'').replace(/min(utos)?$/,'');
+    let r=/^(\d{1,4})$/.exec(t),m=r?+r[1]:null;
+    if(m===null){r=/^(\d{1,2})(?:h|:)(\d{1,2})?$/.exec(t);if(r&&+(r[2]||0)<60)m=r[1]*60+ +(r[2]||0)}
+    if(m===null||m<1||m>1440)throw new Error('Duração inválida. Use minutos (45) ou horas (1h30).');
+    return m;
+  }
+  const durTxt=m=>m<60?m+' min':Math.floor(m/60)+'h'+(m%60?String(m%60).padStart(2,'0'):'');
+  // Campos opcionais só existem quando preenchidos: registros antigos mantêm o mesmo conteúdo e o mesmo código.
+  function opcionais(d,cfg,orig){
+    const o={},curto=(v,n,rot)=>{const t=String(v||'').trim().replace(/\s+/g,' ');if(t.length>n)throw new Error(rot+' acima de '+n+' caracteres.');return t||undefined};
+    if(d.horaExec){if(!HORA.test(d.horaExec))throw new Error('Hora de execução inválida.');o.horaExec=d.horaExec}
+    o.duracao=lerDuracao(d.duracao);
+    o.local=curto(d.local,80,'Local');o.pessoas=curto(d.pessoas,200,'Pessoas');
+    if(d.prioridade&&d.prioridade!=='Normal'){if(!PRIOR.includes(d.prioridade))throw new Error('Prioridade inválida.');o.prioridade=d.prioridade}
+    const obs=String(d.obs||'').trim();if(obs.length>1000)throw new Error('Observação acima de 1000 caracteres.');o.obs=obs||undefined;
+    const antes=orig?docsDe(orig).map(x=>x.tipo):[];
+    const ex=(d.docsExtra||[]).map(x=>({tipo:x.tipo,num:String(x.num||'').trim()})).filter(x=>x.num);
+    for(const x of ex)if(!cfg.tiposDoc.includes(x.tipo)&&!antes.includes(x.tipo))throw new Error('Tipo de documento inválido.');
+    if(ex.length>10)throw new Error('Limite de 11 documentos por atividade.');
+    o.docsExtra=ex.length?ex:undefined;
+    return o;
+  }
+  const semVazios=o=>Object.fromEntries(Object.entries(o).filter(([,v])=>v!==undefined));
+  // Hora que representa a atividade: a de execução; sem ela, a do registro, se foi feito no próprio dia.
+  const horaDe=a=>a.horaExec||(a.retroativo?null:hora(a.criadoEm));
+  const porHora=(x,y)=>{const a=horaDe(x)||'99:99',b=horaDe(y)||'99:99';return a!==b?(a<b?-1:1):byTime(x,y)};
+  const emOrdem=async k=>(await listar(k)).sort(porHora);
   async function clean(d,cfg,orig){
     const texto=String(d.texto||'').trim();
     if(!texto)throw new Error('Descreva a atividade.');
@@ -195,21 +231,28 @@ function makeApp(store,now=()=>Date.now()){
     if(!STATUS.includes(d.status))throw new Error('Status inválido.');
     const n=String(d.docNum||'').trim();
     if(n&&!cfg.tiposDoc.includes(d.docTipo)&&!(orig&&orig.docTipo===d.docTipo))throw new Error('Tipo de documento inválido.');
-    return{texto,categoria:d.categoria,status:d.status,docTipo:n?d.docTipo:'',docNum:n};
+    const op=opcionais(d,cfg,orig);let tipo=n?d.docTipo:'',num=n;
+    if(!num&&op.docsExtra){const p=op.docsExtra.shift();tipo=p.tipo;num=p.num;if(!op.docsExtra.length)op.docsExtra=undefined}
+    return{texto,categoria:d.categoria,status:d.status,docTipo:tipo,docNum:num,...op};
+  }
+  function conferirHora(d,ref){
+    if(d.horaExec&&ref===dayKey(now())&&d.horaExec>hora(new Date(now()).toISOString()))throw new Error('A hora de execução ainda não chegou. Confira o horário.');
   }
   async function criar(d){
     const cfg=await getConfig(),t0=now(),hoje=dayKey(t0),ref=d.diaRef||hoje;
     if(ref>hoje)throw new Error('Data futura não permitida.');
     await checkOpen(ref);
     if(await store.get('config','ausencia-'+ref))throw new Error('O dia '+brDate(ref)+' está marcado como ausência. Remova a ausência antes de registrar atividades.');
-    const a={...await clean(d,cfg),id:await nextId(),diaRef:ref,criadoEm:new Date(t0).toISOString(),retroativo:hoje>ref};
+    conferirHora(d,ref);
+    const a=semVazios({...await clean(d,cfg),id:await nextId(),diaRef:ref,criadoEm:new Date(t0).toISOString(),retroativo:hoje>ref,rotinaId:d.rotinaId||undefined});
     await store.put('activities',a);await log('atividade.criar',{id:a.id,diaRef:ref,retroativo:a.retroativo});await mark(ref);return a;
   }
   async function editar(id,p){
     const a=await store.get('activities',id);if(!a)throw new Error('Atividade inexistente.');
     await checkOpen(a.diaRef);
-    const n={...a,...await clean({...a,...p},await getConfig(),a)};
-    const campos=Object.keys(n).filter(k=>n[k]!==a[k]).sort();
+    conferirHora({...a,...p},a.diaRef);
+    const n=semVazios({...a,...await clean({...a,...p},await getConfig(),a)});
+    const campos=[...new Set([...Object.keys(n),...Object.keys(a)])].filter(k=>JSON.stringify(n[k])!==JSON.stringify(a[k])).sort();
     if(!campos.length)return a;
     await store.put('activities',n);await log('atividade.editar',{id,campos,antes:await sha256(canon(a))});await mark(a.diaRef);return n;
   }
@@ -232,7 +275,7 @@ function makeApp(store,now=()=>Date.now()){
   const listar=async k=>(await store.all('activities')).filter(a=>a.diaRef===k).sort(byTime);
   async function documentos(){
     const m={};
-    (await store.all('activities')).filter(a=>a.docNum).sort(byTime).forEach(a=>{const k=a.docTipo+' '+a.docNum;(m[k]=m[k]||[]).push(a)});
+    (await store.all('activities')).sort(byTime).forEach(a=>new Set(docsTxt(a)).forEach(k=>(m[k]=m[k]||[]).push(a)));
     return m;
   }
   // ---- Etapa 4: pendências importadas do tarefas-app
@@ -391,7 +434,7 @@ function makeApp(store,now=()=>Date.now()){
     if(!(await store.get('days',o.diaRef)))throw new Error('Retificação só se aplica a registro fechado. Em dia aberto, use editar.');
     const hoje=dayKey(now());
     if(await store.get('days',hoje))throw new Error('Hoje já está fechado: a retificação entra no próximo dia aberto.');
-    const a={...await clean(d,await getConfig(),o),id:await nextId(),diaRef:hoje,criadoEm:new Date(now()).toISOString(),retroativo:false,retificaId:origemId};
+    const a=semVazios({...await clean(d,await getConfig(),o),id:await nextId(),diaRef:hoje,criadoEm:new Date(now()).toISOString(),retroativo:false,retificaId:origemId});
     await store.put('activities',a);await log('atividade.retificar',{id:a.id,origem:origemId});await mark(hoje);return a;
   }
   async function ausencia(k,motivo){
@@ -429,6 +472,15 @@ function makeApp(store,now=()=>Date.now()){
     const bai=(await store.all('pendings')).filter(p=>p.baixa===k&&!p.excluida);
     return{dia:k,sealed:sealed||null,acts,ev,aus,envio,bai,cfg:await getConfig()};
   }
+  // "08:12" ou "08:12 às 08:40", quando há duração.
+  function periodo(a){
+    const h=horaDe(a);if(!h)return'';
+    if(!a.duracao||!a.horaExec)return h;
+    const f=(+h.slice(0,2)*60+ +h.slice(3)+a.duracao)%1440;
+    return h+' às '+String(Math.floor(f/60)).padStart(2,'0')+':'+String(f%60).padStart(2,'0');
+  }
+  // Local, pessoas, duração sem horário e prioridade alta. A observação interna nunca entra aqui.
+  const complemento=a=>[a.local&&'Local: '+a.local,a.pessoas&&'Com: '+a.pessoas,a.duracao&&!a.horaExec&&'Duração: '+durTxt(a.duracao),a.prioridade==='Alta'&&'Prioridade alta'].filter(Boolean).join('. ');
   async function montarCorpo(k){
     const r=await registroDoDia(k);
     if(!r.sealed)throw new Error('Feche o dia antes de gerar o e-mail.');
@@ -436,10 +488,10 @@ function makeApp(store,now=()=>Date.now()){
     const quando=k===hoje?'na data de hoje':k===ontem?'na data de ontem':'em '+brDate(k);
     const atividades=[];
     const anulada=await store.get('config','ausencia-anulada-'+k);const motivoAus=r.aus&&!r.acts.length&&!anulada?r.aus.motivo:null;
-    if(!motivoAus)for(const a of r.acts){
+    if(!motivoAus)for(const a of [...r.acts].sort(porHora)){
       let retif=null;
       if(a.retificaId){const o=await store.get('activities',a.retificaId);retif=o?brDate(o.diaRef).slice(0,5):'dia anterior'}
-      atividades.push({hora:a.retroativo?dataHora(a.criadoEm).slice(0,5)+' '+hora(a.criadoEm):hora(a.criadoEm),retro:a.retroativo?dataHora(a.criadoEm).slice(0,5):'',texto:a.texto,doc:a.docNum?a.docTipo+' '+a.docNum:'',situacao:a.status,retif});
+      atividades.push({hora:periodo(a),registro:(a.retroativo?dataHora(a.criadoEm).slice(0,5)+' ':'')+hora(a.criadoEm),retro:a.retroativo?dataHora(a.criadoEm).slice(0,5):'',texto:a.texto,comp:complemento(a),doc:docsTxt(a).join(', '),situacao:a.status,retif});
     }
     const foto=await store.get('config','retrato-'+k),pend=foto?foto.pendencias:await pendencias();
     const mod=r.cfg.modeloEmail||{saudacao:'Bom dia.',abertura:'Segue atividades realizadas {quando}.',assinatura:'At.'};
@@ -450,6 +502,7 @@ function makeApp(store,now=()=>Date.now()){
       evidencias:r.ev.map(e=>({id:e.id,nome:e.nome,hash:e.hash})),selo:r.sealed.seal};
   }
   const marcas=a=>(a.retif?' (retificação do registro de '+a.retif+')':'')+(a.retro?' (registrado depois, em '+a.retro+')':'');
+  const naLista=a=>(a.hora?a.hora+' - ':'')+a.texto+marcas(a)+(a.comp?'\n'+a.comp+'.':'')+(a.hora&&a.hora.slice(0,5)!==a.registro&&!a.retro?'\nRegistrada às '+a.registro+'.':'');
   function cauda(c){
     const L=[];
     for(const b of c.baixas)L.push('- Baixa: '+b.titulo+' (Feito '+b.feito+')');
@@ -466,7 +519,7 @@ function makeApp(store,now=()=>Date.now()){
     else{
       c.atividades.forEach((a,i)=>{
         if(i)L.push('');
-        L.push('- '+a.texto+marcas(a));
+        L.push('- '+naLista(a));
         if(a.doc)L.push('* '+a.doc+(a.situacao!=='Concluída'?' ('+a.situacao.toLowerCase()+')':''));
       });
       if(c.atividades.length&&c.baixas.length)L.push('');
@@ -477,8 +530,8 @@ function makeApp(store,now=()=>Date.now()){
     const L=[c.saudacao,'',c.abertura,''];
     if(c.ausencia)L.push('Dia de ausência: '+c.ausencia+'.');else if(c.anulada)L.push('Ausência registrada neste dia foi anulada por correção.');
     else{
-      L.push(['Nº','Horário','Atividade','Documento','Situação'].join('\t'));
-      c.atividades.forEach((a,i)=>L.push([i+1,a.hora,(a.texto+marcas(a)).replace(/[\n\t]+/g,' / '),a.doc,a.situacao].join('\t')));
+      L.push(['Nº','Horário','Atividade','Documento','Situação','Registrado'].join('\t'));
+      c.atividades.forEach((a,i)=>L.push([i+1,a.hora,(a.texto+marcas(a)+(a.comp?' / '+a.comp:'')).replace(/[\n\t]+/g,' / '),a.doc,a.situacao,a.registro].join('\t')));
     }
     return L.concat(c.atividades.length||c.ausencia?['']:[]).concat(cauda(c)).join('\n');
   }
@@ -490,12 +543,12 @@ function makeApp(store,now=()=>Date.now()){
     else if(formato==='tabela'){
       const td='style="border:1px solid #808080;padding:4px 6px;vertical-align:top;'+F+'"';
       const th='style="border:1px solid #808080;padding:4px 6px;background:#D9E2F3;text-align:left;font-weight:bold;'+F+'"';
-      H+='<table style="border-collapse:collapse;width:100%"><tr>'+['Nº','Horário','Atividade','Documento','Situação'].map(x=>'<td '+th+'>'+x+'</td>').join('')+'</tr>';
-      c.atividades.forEach((a,i)=>{H+='<tr><td '+td+'>'+(i+1)+'</td><td '+td+'>'+escH(a.hora)+'</td><td '+td+'>'+escH(a.texto).replace(/\n/g,'<br>')+(marcas(a)?'<br><i>'+escH(marcas(a).trim())+'</i>':'')+'</td><td '+td+'>'+escH(a.doc)+'</td><td '+td+'>'+escH(a.situacao)+'</td></tr>'});
+      H+='<table style="border-collapse:collapse;width:100%"><tr>'+['Nº','Horário','Atividade','Documento','Situação','Registrado'].map(x=>'<td '+th+'>'+x+'</td>').join('')+'</tr>';
+      c.atividades.forEach((a,i)=>{H+='<tr><td '+td+'>'+(i+1)+'</td><td '+td+'>'+escH(a.hora)+'</td><td '+td+'>'+escH(a.texto).replace(/\n/g,'<br>')+(marcas(a)?'<br><i>'+escH(marcas(a).trim())+'</i>':'')+(a.comp?'<br><i>'+escH(a.comp)+'</i>':'')+'</td><td '+td+'>'+escH(a.doc)+'</td><td '+td+'>'+escH(a.situacao)+'</td><td '+td+'>'+escH(a.registro)+'</td></tr>'});
       H+='</table><p style="margin:0 0 8pt 0"></p>';
     }else{
       c.atividades.forEach((a,i)=>{
-        H+=p('- '+a.texto+marcas(a),'margin-bottom:'+(a.doc?'2':'8')+'pt;');
+        H+=p('- '+naLista(a),'margin-bottom:'+(a.doc?'2':'8')+'pt;');
         if(a.doc)H+=p('* '+a.doc+(a.situacao!=='Concluída'?' ('+a.situacao.toLowerCase()+')':''),'margin-bottom:8pt;');
       });
     }
@@ -523,13 +576,14 @@ function makeApp(store,now=()=>Date.now()){
     H.push('<p>Integridade do sistema (log de auditoria, cadeia de selos e evidências do dia): '+(integ.ok&&!fotos.size?'confere':'<b>FALHA</b>')+'</p>');
     H.push('<p class="h">Selo do dia: '+escH(r.sealed.seal)+'</p>');
     if(r.aus)H.push('<p>Dia de ausência: '+escH(r.aus.motivo)+'.'+(anul?' <b>Ausência anulada por correção em '+escH(brDate(anul.correcaoEm))+'.</b> Motivo: '+escH(anul.motivoCorrecao)+'.':'')+'</p>');
-    H.push('<h2>Atividades</h2><table><tr><th>Registrado</th><th>Categoria</th><th>Status</th><th>Atividade</th><th>Documento</th><th>Evidências</th></tr>');
-    for(const a of r.acts){
+    H.push('<h2>Atividades</h2><table><tr><th>Execução</th><th>Registrado</th><th>Categoria</th><th>Status</th><th>Atividade</th><th>Documento</th><th>Evidências</th></tr>');
+    for(const a of [...r.acts].sort(porHora)){
       const ev=r.ev.filter(e=>e.atividade===a.id).map(e=>escH(e.id)+' '+escH(e.nome)).join('<br>');
       let t='<span style="white-space:pre-wrap">'+escH(a.texto)+'</span>';
       if(a.retificaId){const o=await store.get('activities',a.retificaId);t+='<br><i>Retificação do registro '+escH(a.retificaId)+(o?' ('+escH(brDate(o.diaRef))+')':'')+'</i>'}
       if(retBy[a.id])t+='<br><i>Retificado pelo registro '+escH(retBy[a.id])+'</i>';
-      H.push('<tr><td>'+escH(dataHora(a.criadoEm))+(a.retroativo?'<br>retroativo':'')+'</td><td>'+escH(a.categoria)+'</td><td>'+escH(a.status)+'</td><td>'+t+'</td><td>'+(a.docNum?escH(a.docTipo+' '+a.docNum):'')+'</td><td>'+ev+'</td></tr>');
+      if(complemento(a))t+='<br><i>'+escH(complemento(a))+'</i>';
+      H.push('<tr><td>'+escH(periodo(a))+'</td><td>'+escH(dataHora(a.criadoEm))+(a.retroativo?'<br>retroativo':'')+'</td><td>'+escH(a.categoria)+'</td><td>'+escH(a.status)+'</td><td>'+t+'</td><td>'+escH(docsTxt(a).join(', '))+'</td><td>'+ev+'</td></tr>');
     }
     H.push('</table>');
     if(r.bai.length){H.push('<h2>Pendências baixadas</h2><ul>');for(const p of r.bai)H.push('<li>'+escH(p.titulo)+' (Feito '+escH(brDate(p.baixa).slice(0,5))+')</li>');H.push('</ul>')}
@@ -553,7 +607,7 @@ function makeApp(store,now=()=>Date.now()){
     const acts=await store.all('activities'),sel=new Set((await store.all('days')).map(d=>d.day));
     const evc={};for(const e of await store.all('evidences'))evc[e.atividade]=(evc[e.atividade]||0)+1;
     const q=semAcento((f.texto||'').trim()),doc=semAcento((f.documento||'').trim());
-    return acts.filter(a=>(!f.de||a.diaRef>=f.de)&&(!f.ate||a.diaRef<=f.ate)&&(!f.categoria||a.categoria===f.categoria)&&(!doc||semAcento(a.docNum?a.docTipo+' '+a.docNum:'').includes(doc))&&(!q||semAcento(a.texto).includes(q)||(f.geral&&semAcento([a.categoria,a.docNum?a.docTipo+' '+a.docNum:''].join(' ')).includes(q)))&&(!f.retroativos||a.retroativo))
+    return acts.filter(a=>(!f.de||a.diaRef>=f.de)&&(!f.ate||a.diaRef<=f.ate)&&(!f.categoria||a.categoria===f.categoria)&&(!doc||docsTxt(a).some(x=>semAcento(x).includes(doc)))&&(!q||semAcento(a.texto).includes(q)||(f.geral&&semAcento([a.categoria,...docsTxt(a),a.local||'',a.pessoas||'',a.obs||''].join(' ')).includes(q)))&&(!f.retroativos||a.retroativo))
       .map(a=>({...a,selado:sel.has(a.diaRef),evidencias:evc[a.id]||0}))
       .sort((x,y)=>x.diaRef!==y.diaRef?(x.diaRef<y.diaRef?1:-1):(x.criadoEm<y.criadoEm?-1:1));
   }
@@ -581,8 +635,8 @@ function makeApp(store,now=()=>Date.now()){
   async function exportarCsv(f={}){
     const rows=await buscar(f);
     const sanit=v=>{let s=v==null?'':String(v);if(/^[=+\-@\t\r]/.test(s))s="'"+s;return /[";\n\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s};
-    const L=['dia;registrado_em;categoria;status;atividade;tipo_documento;numero_documento;evidencias;retroativo;retificacao_de;selado'];
-    for(const a of rows)L.push([a.diaRef,dataHora(a.criadoEm),a.categoria,a.status,a.texto,a.docTipo||'',a.docNum||'',a.evidencias,a.retroativo?'sim':'não',a.retificaId||'',a.selado?'sim':'não'].map(sanit).join(';'));
+    const L=['dia;registrado_em;categoria;status;atividade;tipo_documento;numero_documento;evidencias;retroativo;retificacao_de;selado;hora_execucao;duracao_min;local;pessoas;prioridade;outros_documentos;observacao_interna'];
+    for(const a of rows)L.push([a.diaRef,dataHora(a.criadoEm),a.categoria,a.status,a.texto,a.docTipo||'',a.docNum||'',a.evidencias,a.retroativo?'sim':'não',a.retificaId||'',a.selado?'sim':'não',a.horaExec||'',a.duracao||'',a.local||'',a.pessoas||'',a.prioridade||'Normal',(a.docsExtra||[]).map(d=>d.tipo+' '+d.num).join(', '),a.obs||''].map(sanit).join(';'));
     await log('exportar.csv',{linhas:rows.length,filtro:Object.keys(f).filter(k=>f[k]).sort()});
     return '\ufeff'+L.join('\r\n')+'\r\n';
   }
@@ -596,7 +650,7 @@ function makeApp(store,now=()=>Date.now()){
     H.push('<h2>Defasagem entre registro e envio (dias fechados)</h2><table><tr><th>Mesmo dia</th><th>D+1</th><th>D+2 ou mais</th><th>Não enviado</th><th>Antes do dia (anomalia)</th></tr><tr><td>'+ind.defasagem.D0+'</td><td>'+ind.defasagem.D1+'</td><td>'+ind.defasagem['D2+']+'</td><td>'+ind.defasagem.naoEnviado+'</td><td>'+ind.defasagem.antesDoDia+'</td></tr></table>');
     H.push('<h2>Atividades por categoria</h2><table><tr><th>Categoria</th><th>Quantidade</th></tr>'+cats+'</table>');
     H.push('<h2>Atividades</h2><table><tr><th>Dia</th><th>Hora</th><th>Categoria</th><th>Atividade</th><th>Documento</th><th>Situação</th></tr>');
-    for(const a of rows)H.push('<tr><td>'+escH(brDate(a.diaRef))+'</td><td>'+escH(hora(a.criadoEm))+'</td><td>'+escH(a.categoria)+'</td><td><span style="white-space:pre-wrap">'+escH(a.texto)+'</span></td><td>'+escH(a.docNum?a.docTipo+' '+a.docNum:'')+'</td><td>'+(a.selado?'selado':'aberto')+(a.retroativo?', retroativo':'')+(a.retificaId?', retificação':'')+'</td></tr>');
+    for(const a of rows)H.push('<tr><td>'+escH(brDate(a.diaRef))+'</td><td>'+escH(periodo(a)||hora(a.criadoEm))+'</td><td>'+escH(a.categoria)+'</td><td><span style="white-space:pre-wrap">'+escH(a.texto)+'</span>'+(complemento(a)?'<br><i>'+escH(complemento(a))+'</i>':'')+'</td><td>'+escH(docsTxt(a).join(', '))+'</td><td>'+(a.selado?'selado':'aberto')+(a.retroativo?', retroativo':'')+(a.retificaId?', retificação':'')+'</td></tr>');
     H.push('</table><p class="k">Gerado em '+escH(dataHora(now()))+'.</p></body></html>');
     await log('relatorio.gerar',{mes,atividades:rows.length});
     return H.join('');
@@ -607,7 +661,7 @@ function makeApp(store,now=()=>Date.now()){
   }
   // ---- v1.1: rascunho, resumo de selagem, cópia do dia anterior, documentos em aberto, vínculo pendência-documento
   async function getRascunho(dia){const r=await store.get('config','rascunho');return r&&r.dia===dia?r:null}
-  async function salvarRascunho(dia,d){await store.put('config',{id:'rascunho',dia,texto:String(d.texto||''),categoria:d.categoria,status:d.status,docTipo:d.docTipo,docNum:d.docNum||'',atualizadoEm:new Date(now()).toISOString()})}
+  async function salvarRascunho(dia,d){await store.put('config',{...d,id:'rascunho',dia,texto:String(d.texto||''),docNum:d.docNum||'',atualizadoEm:new Date(now()).toISOString()})}
   async function limparRascunho(){await store.del('config','rascunho')}
   async function resumoSelo(k){
     const r=await registroDoDia(k),abertas=(await pendencias()).length;
@@ -637,7 +691,7 @@ function makeApp(store,now=()=>Date.now()){
     if(!anteriores.length)return null;
     const ant=anteriores[anteriores.length-1];
     const atividades=todas.filter(a=>a.diaRef===ant&&!a.retificaId).sort(byTime)
-      .map(a=>({id:a.id,hora:hora(a.criadoEm),texto:a.texto,categoria:a.categoria,status:a.status,docTipo:a.docTipo,docNum:a.docNum}));
+      .map(a=>({id:a.id,hora:hora(a.criadoEm),texto:a.texto,categoria:a.categoria,status:a.status,docTipo:a.docTipo,docNum:a.docNum,docsTxt:docsTxt(a)}));
     return{origem:ant,atividades};
   }
   async function copiarDiaAnterior(k,ids){
@@ -650,7 +704,7 @@ function makeApp(store,now=()=>Date.now()){
     const origem=todas.filter(a=>a.diaRef===ant&&!a.retificaId&&(!ids||ids.includes(a.id))).sort(byTime);
     let copiadas=0,ignoradas=0;
     for(const a of origem){
-      try{await criar({texto:a.texto,categoria:a.categoria,status:a.status,docTipo:a.docTipo,docNum:a.docNum,diaRef:k});copiadas++}
+      try{await criar({texto:a.texto,categoria:a.categoria,status:a.status,docTipo:a.docTipo,docNum:a.docNum,docsExtra:a.docsExtra,local:a.local,pessoas:a.pessoas,prioridade:a.prioridade,diaRef:k});copiadas++}
       catch(e){ignoradas++}
     }
     await log('atividade.copiar',{origem:ant,destino:k,copiadas,ignoradas});
@@ -674,8 +728,8 @@ function makeApp(store,now=()=>Date.now()){
   }
   async function documentosAbertos(){
     const acts=await store.all('activities'),pend=await store.all('pendings'),info={};
-    for(const a of acts.filter(x=>x.docNum)){
-      const key=a.docTipo+' '+a.docNum,cur=info[key],ord=[a.diaRef,a.criadoEm,a.id].join('|');
+    for(const a of acts)for(const key of new Set(docsTxt(a))){
+      const cur=info[key],ord=[a.diaRef,a.criadoEm,a.id].join('|');
       if(!cur||ord>cur.ord)
         info[key]={doc:key,ord,ultimaData:a.diaRef,criadoEm:a.criadoEm,ultimoTexto:a.texto,ultimoStatus:a.status,pendencias:(cur?cur.pendencias:0)};
     }
@@ -714,6 +768,7 @@ function makeApp(store,now=()=>Date.now()){
     const falha=m=>{throw new Error(m+' Nada foi importado.')},ids=new Set();
     for(const a of atividades){
       if(!a||!/^A\d{6,}$/.test(a.id)||!isDia(a.diaRef)||typeof a.texto!=='string'||!STATUS.includes(a.status)||isNaN(Date.parse(a.criadoEm)))falha('Atividade inválida no arquivo ('+String(a&&a.id).slice(0,20)+').');
+      if((a.horaExec&&!HORA.test(a.horaExec))||(a.duracao!==undefined&&!(Number.isInteger(a.duracao)&&a.duracao>0&&a.duracao<=1440))||(a.docsExtra!==undefined&&!(Array.isArray(a.docsExtra)&&a.docsExtra.every(x=>x&&typeof x.tipo==='string'&&typeof x.num==='string'))))falha('Campos inválidos na atividade '+a.id+'.');
       if(ids.has(a.id))falha('Atividade repetida no arquivo: '+a.id+'.');ids.add(a.id);
     }
     for(const e of evidencias)if(!e||!/^V\d{6,}$/.test(e.id)||!isDia(e.diaRef)||!TIPOS.includes(e.tipo)||!/^[0-9a-f]{64}$/.test(e.hash))falha('Evidência inválida no arquivo ('+String(e&&e.id).slice(0,20)+').');
@@ -828,7 +883,7 @@ function makeApp(store,now=()=>Date.now()){
     if(existentes.some(a=>a.diaRef===k))erro('O dia '+brDate(k)+' já tem atividades neste registro. Carregue apenas em um dia vazio.');
     const ids=new Set(existentes.map(a=>a.id));
     for(const a of o.atividades){
-      if(!a||typeof a.id!=='string'||!/^A\d{6,}$/.test(a.id)||isNaN(Date.parse(a.criadoEm)))erro('Identificador de atividade inválido.');
+      if(!a||typeof a.id!=='string'||!/^A\d{6,}$/.test(a.id)||isNaN(Date.parse(a.criadoEm))||(a.horaExec&&!HORA.test(a.horaExec))||(a.docsExtra!==undefined&&!Array.isArray(a.docsExtra)))erro('Identificador de atividade inválido.');
       if(ids.has(a.id))erro('A atividade '+a.id+' já existe neste registro.');
       if(a.diaRef!==k)erro('Há atividade de outro dia dentro do arquivo.');
       if(!cfg.categorias.includes(a.categoria))erro('Categoria desconhecida: '+a.categoria+'. Inclua-a em Configurações.');
@@ -1079,7 +1134,46 @@ function makeApp(store,now=()=>Date.now()){
   }
   // Tudo que grava passa por uma fila única; as funções internas chamam umas às outras sem a fila, então não há impasse.
   const S=f=>(...a)=>travaOp(()=>f(...a));
-  const seguro=Object.fromEntries(Object.entries({setConfig,criar,editar,excluir,anexar,removerEv,iniciar,useDir,setDir,flush,restaurar,importarTudo,migrarEvidencias,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,importarPendencias,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,salvarRascunho,limparRascunho,copiarDiaAnterior,vincularPendencia}).map(([k,f])=>[k,S(f)]));
+  const seguro=Object.fromEntries(Object.entries({setConfig,criar,editar,excluir,anexar,removerEv,iniciar,useDir,setDir,flush,restaurar,importarTudo,migrarEvidencias,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,importarPendencias,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,salvarRascunho,limparRascunho,copiarDiaAnterior,vincularPendencia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina}).map(([k,f])=>[k,S(f)]));
+  // ---- Sugestões: textos já usados, do mais frequente ao menos; locais e pessoas para completar
+  async function vocabulario(){
+    const m=new Map(),loc=new Map(),pes=new Map(),soma=(x,v)=>{if(v)x.set(v,(x.get(v)||0)+1)};
+    for(const a of(await store.all('activities')).sort(byTime)){
+      if(!a.retificaId&&a.texto.length<=300){const k=semAcento(a.texto).replace(/[\s.]+$/,''),c=m.get(k)||{n:0};m.set(k,{chave:k,n:c.n+1,texto:a.texto,categoria:a.categoria,em:a.criadoEm})}
+      soma(loc,a.local);String(a.pessoas||'').split(/[,;]/).forEach(p=>soma(pes,p.trim()));
+    }
+    const ord=x=>[...x].sort((a,b)=>b[1]-a[1]).map(e=>e[0]).slice(0,100);
+    return{textos:[...m.values()].sort((a,b)=>b.n-a.n||(a.em<b.em?1:-1)),locais:ord(loc),pessoas:ord(pes)};
+  }
+  function sugerir(voc,termo){
+    const p=semAcento(termo).trim().split(/\s+/).filter(Boolean);
+    if(p.join('').length<3)return[];
+    return voc.textos.filter(t=>t.chave!==semAcento(termo).trim()&&p.every(x=>t.chave.includes(x))).slice(0,5);
+  }
+  const rotinaValida=(r,cfg)=>r&&typeof r.id==='string'&&typeof r.texto==='string'&&r.texto.trim()&&cfg.categorias.includes(r.categoria)&&Array.isArray(r.dias)&&r.dias.length;
+  // Rotinas do dia que ainda não viraram atividade nem foram dispensadas. Nada é criado sem confirmação.
+  async function rotinasDoDia(k){
+    if(await store.get('days',k)||await store.get('config','ausencia-'+k))return[];
+    const cfg=await getConfig(),d=new Date(k+'T12:00:00Z').getUTCDay(),feitas=new Set((await listar(k)).map(a=>a.rotinaId).filter(Boolean)),fora=new Set(((await store.get('config','rotinas-'+k))||{ids:[]}).ids);
+    return cfg.rotinas.filter(r=>rotinaValida(r,cfg)&&r.dias.includes(d)&&!feitas.has(r.id)&&!fora.has(r.id));
+  }
+  async function confirmarRotina(k,id){
+    const r=(await rotinasDoDia(k)).find(x=>x.id===id);if(!r)throw new Error('Esta rotina já foi tratada neste dia.');
+    return criar({texto:r.texto,categoria:r.categoria,status:'Concluída',diaRef:k,rotinaId:id});
+  }
+  async function dispensarRotina(k,id){
+    const c=(await store.get('config','rotinas-'+k))||{id:'rotinas-'+k,ids:[]};
+    if(!c.ids.includes(id)){c.ids.push(id);await store.put('config',c)}
+  }
+  async function salvarRotinas(l){
+    const cfg=await getConfig(),n=l.map(r=>({id:r.id,dias:[...new Set(r.dias)].sort(),categoria:r.categoria,texto:String(r.texto).trim()}));
+    for(const r of n)if(!rotinaValida(r,cfg)||r.texto.length>1000||r.dias.some(d=>!(d>=0&&d<=6)))throw new Error('Rotina inválida: confira os dias, a categoria e o texto.');
+    return setConfig({rotinas:n});
+  }
+  async function novaRotina(r){
+    const cfg=await getConfig(),max=cfg.rotinas.reduce((m,x)=>Math.max(m,+String(x.id).slice(1)||0),0),id='R'+(max+1);
+    await salvarRotinas([...cfg.rotinas,{...r,id}]);return id;
+  }
   // ---- Situação de cada dia (faixa da semana, calendário e indicadores)
   const diaUtil=k=>{const d=new Date(k+'T12:00:00Z').getUTCDay();return d>0&&d<6};
   async function lerSituacoes(){
@@ -1109,7 +1203,7 @@ function makeApp(store,now=()=>Date.now()){
     const s=await lerSituacoes(),l=s.comRegistro.map(s.de);
     return{abertos:l.filter(x=>x.atraso).map(x=>x.dia),naoEnviados:l.filter(x=>x.sit==='fechado'&&x.n&&x.dia<s.hoje).map(x=>x.dia)};
   }
-  return{store,log,audit,getConfig,setConfig,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
+  return{store,log,audit,getConfig,setConfig,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
     anexar,removerEv,evDe,iniciar,useDir,setDir,flush,status,verificarPasta,restaurar,exportarTudo,importarTudo,vazio,painel,painelHtml,migrarEvidencias,diagnosticarPasta,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,ultimoBackup,buscarTudo,envioDoDia,importarPendencias,pendencias,pendenciasTodas,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,registroDoDia,emailDoDia,dossie,diasAbertos,itensDoDia,ultimoSelado,atividadesDiaAnterior,verificarSelos,buscar,indicadores,exportarCsv,relatorioHtml,auditoria,getRascunho,salvarRascunho,limparRascunho,resumoSelo,copiarDiaAnterior,documentosAbertos,vincularPendencia,...seguro};
 }
 return{sha256,canon,dayKey,weekday,brDate,sealOf,verifyChain,auditEntry,verifyAudit,memStore,idbStore,makeApp,DEF,VERSAO_APP};

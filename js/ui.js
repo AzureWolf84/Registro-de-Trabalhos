@@ -14,9 +14,9 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const main=$('#main'),nav=$('#nav');
 const dh=iso=>new Date(iso).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'});
 // Aviso curto no canto da tela; erros ficam mais tempo.
-function avisar(t,ruim=false){
+function avisar(t,ruim=false,acaoB=null){
   const d=document.createElement('div');d.className='aviso'+(ruim?' ruim':'');d.textContent=t;
-  if(ruim)d.setAttribute('role','alert');$('#avisos').appendChild(d);setTimeout(()=>d.remove(),ruim?9000:5000);
+  if(ruim)d.setAttribute('role','alert');$('#avisos').appendChild(d);if(acaoB){const b=document.createElement('button');b.type='button';b.textContent=acaoB.rotulo;b.onclick=()=>{d.remove();acaoB.fn()};d.appendChild(b)}setTimeout(()=>d.remove(),ruim||acaoB?9000:5000);
 }
 // Diálogo próprio. Devolve null ao cancelar; ao confirmar, true ou um objeto com os campos.
 function perguntar({titulo,texto='',ok='Confirmar',perigo=false,campos=[]}){
@@ -76,7 +76,7 @@ function barras(itens,total){
 }
 function painelCopia(c){
   return '<div class="card"><b>Copiar do dia anterior ('+RT.brDate(c.origem)+')</b><p class="mut">Marque as atividades que quer copiar para o dia selecionado.</p><div>'
-    +(c.atividades.map(a=>'<label class="copia-item"><input type="checkbox" data-cp="'+a.id+'" checked style="width:auto"> <span class="h">'+esc(a.hora)+'</span> '+esc(a.categoria)+' · '+esc(a.texto)+(a.docNum?' ['+esc(a.docTipo)+' '+esc(a.docNum)+']':'')+'</label>').join('')||'<p class="mut">Nada a copiar.</p>')
+    +(c.atividades.map(a=>'<label class="copia-item"><input type="checkbox" data-cp="'+a.id+'" checked style="width:auto"> <span class="h">'+esc(a.hora)+'</span> '+esc(a.categoria)+' · '+esc(a.texto)+(a.docsTxt.length?' ['+esc(a.docsTxt.join(', '))+']':'')+'</label>').join('')||'<p class="mut">Nada a copiar.</p>')
     +'</div><div class="row"><button id="cpOk">Copiar selecionadas</button><button id="cpNo" data-t="x">Cancelar</button></div></div>';
 }const AUS=['Feriado','Folga','Férias','Outro'];
 
@@ -90,6 +90,7 @@ async function gravarRascunho(){
   return false;
 }
 const largarEdicao=()=>{edit=null;editBuf=null};
+let snapAtual=null,voc=null;
 async function confirmarSelagem(k){
   const rs=await app.resumoSelo(k);
   const sim=await perguntar({titulo:'Fechar '+RT.brDate(k)+'?',ok:'Fechar o dia',texto:'Atividades: '+rs.atividades+'\nEvidências: '+rs.evidencias+'\nBaixas do dia: '+rs.baixas+(rs.avisos.length?'\n\nAtenção:\n- '+rs.avisos.join('\n- '):'')+'\n\nDepois de fechado, o dia só aceita retificação.'});
@@ -122,18 +123,21 @@ const cartaoDia=(s,hoje,curto)=>{
 const ligarDias=(m,destino)=>m.querySelectorAll('[data-dia]').forEach(b=>{if(b.classList.contains('dia'))b.onclick=async()=>{await gravarRascunho();dia=b.dataset.dia;copiaSel=null;largarEdicao();go(destino)}});
 const minutos=iso=>{const[h,mi]=hm(iso).split(':');return h*60+ +mi};
 const faixa=j=>{const r=/^(\d\d)(?::(\d\d))?x(\d\d)(?::(\d\d))?$/.exec(j);return r?[r[1]*60+ +(r[2]||0),r[3]*60+ +(r[4]||0)]:[480,1050]};
-// Pátio do dia: cada atividade é um contêiner empilhado na meia hora em que foi registrada.
+const f2=t=>String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0');
+const min2=h=>h.slice(0,2)*60+ +h.slice(3);
+// Pátio do dia: cada atividade é um contêiner no horário em que foi feita; a largura acompanha a duração (mínimo de meia hora).
 function patio(lst,jornada,ehHoje){
-  let[a,b]=faixa(jornada);const ms=lst.filter(x=>!x.retroativo).map(x=>[minutos(x.criadoEm),x]),ag=ehHoje?minutos(new Date().toISOString()):null;
-  for(const[t]of ms){a=Math.min(a,t);b=Math.max(b,t+1)}
-  a=Math.floor(a/60)*60;b=Math.ceil(b/60)*60;const n=(b-a)/30,v=Array.from({length:n},()=>[]);
-  for(const[t,x]of ms)v[Math.floor((t-a)/30)].push(x);
-  const pos=ag!==null&&ag>=a&&ag<=b?(ag-a)/(b-a)*100:null,horas=ms.map(x=>x[0]);
-  const f=t=>String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0');
-  const fora=lst.length-ms.length,leg=[['','Concluída'],['#fff','Em andamento'],['#ffd29b','Aguardando']].filter((_,i)=>lst.some(x=>x.status===['Concluída','Em andamento','Aguardando'][i]));
-  return `<div class="trilha" role="img" aria-label="${ms.length?ms.length+' atividade(s) registradas entre '+f(Math.min(...horas))+' e '+f(Math.max(...horas)):'Nenhuma atividade na jornada'}">${v.map(q=>'<div class="vaga">'+q.slice(0,5).map(x=>`<div class="cont${ST[x.status]||''}" title="${esc(hm(x.criadoEm)+' '+x.texto.slice(0,80))}"></div>`).join('')+(q.length>5?'<i>+'+(q.length-5)+'</i>':'')+'</div>').join('')}${pos!==null?`<div class="agora" style="left:${pos.toFixed(2)}%" title="Agora"></div>`:''}</div>
-  <div class="horas" aria-hidden="true">${v.map((_,i)=>'<span>'+(i%2?'':String((a+i*30)/60).padStart(2,'0')+'h')+'</span>').join('')}</div>
-  <p class="leg">${leg.length>1?leg.map(([c,t])=>`<span><i${c?` style="background:${c}"`:''}></i>${t}</span>`).join(''):''}${pos!==null?'<span><i style="background:var(--lar);width:3px;height:13px;vertical-align:-2px"></i>Agora</span>':''}${fora?`<span>${fora} registrada(s) em outro dia, fora da faixa</span>`:''}</p>`;
+  let[a,b]=faixa(jornada);const ag=ehHoje?minutos(new Date().toISOString()):null;
+  const ms=lst.map(x=>({x,h:app.horaDe(x)})).filter(o=>o.h).map(o=>({x:o.x,t:min2(o.h),d:Math.max(30,o.x.duracao||0)})).sort((p,q)=>p.t-q.t||q.d-p.d);
+  for(const o of ms){a=Math.min(a,o.t);b=Math.max(b,Math.min(1440,o.t+o.d))}
+  a=Math.floor(a/60)*60;b=Math.ceil(b/60)*60;
+  const n=(b-a)/30,pct=t=>((t-a)/(b-a)*100).toFixed(2),fim=[],cheio=[];
+  // Cada contêiner desce até a primeira pilha livre no horário; acima de seis, a sobra vira um número.
+  for(const o of ms){let l=fim.findIndex(f=>f<=o.t);if(l<0){if(fim.length<6){l=fim.length;fim.push(0)}else{cheio.push(o);continue}}fim[l]=o.t+o.d;o.l=l}
+  const pos=ag!==null&&ag>=a&&ag<=b?pct(ag):null,fora=lst.length-ms.length,ESt=['Concluída','Em andamento','Aguardando'],leg=[['','Concluída'],['#fff','Em andamento'],['#ffd29b','Aguardando']].filter((_,i)=>lst.some(x=>x.status===ESt[i]));
+  return `<div class="trilha" role="img" aria-label="${ms.length?ms.length+' atividade(s) entre '+f2(ms[0].t)+' e '+f2(ms[ms.length-1].t):'Nenhuma atividade na jornada'}">${'<div class="vaga"></div>'.repeat(n)}${ms.filter(o=>o.l!==undefined).map(o=>`<div class="cont${ST[o.x.status]||''}" style="left:${pct(o.t)}%;width:calc(${(Math.min(o.d,b-o.t)/(b-a)*100).toFixed(2)}% - 2px);bottom:${o.l*13+2}px" title="${esc((app.periodo(o.x)||f2(o.t))+' '+o.x.texto.slice(0,80))}"></div>`).join('')}${cheio.length?`<i class="sobra" style="left:${pct(cheio[0].t)}%">+${cheio.length}</i>`:''}${pos!==null?`<div class="agora" style="left:${pos}%" title="Agora"></div>`:''}</div>
+  <div class="horas" aria-hidden="true">${Array.from({length:n},(_,i)=>'<span>'+(i%2?'':String((a+i*30)/60).padStart(2,'0')+'h')+'</span>').join('')}</div>
+  <p class="leg">${leg.length>1?leg.map(([c,t])=>`<span><i${c?` style="background:${c}"`:''}></i>${t}</span>`).join(''):''}${pos!==null?'<span><i style="background:var(--lar);width:3px;height:13px;vertical-align:-2px"></i>Agora</span>':''}${fora?`<span>${fora} sem hora de execução, fora da faixa</span>`:''}</p>`;
 }
 const ARTE='<svg class="arte" viewBox="0 0 620 200" aria-hidden="true" preserveAspectRatio="xMaxYMax meet"><g fill="none" stroke="#1a4a84" stroke-width="5" stroke-linejoin="round"><path d="M250 200V92h70v108M250 150h70M250 92l35-52 35 52M285 40v52M150 92h270M285 40L160 92M285 40l130 52"/><path d="M450 200V70h80v130M450 138h80M450 70l40-58 40 58M490 12v58M340 70h290M490 12L352 70M490 12l138 58"/></g><path stroke="#1a4a84" stroke-width="2.5" d="M196 92v36M388 70v30"/><path fill="#1a4a84" d="M176 128h40v18h-40zM368 100h40v18h-40z"/></svg>';
 const ligarPatio=m=>{
@@ -142,11 +146,51 @@ const ligarPatio=m=>{
   if($('#sAnt'))$('#sAnt').onclick=anda(-7);if($('#sProx'))$('#sProx').onclick=anda(7);
   m.querySelectorAll('[data-ir]').forEach(b=>b.onclick=()=>go(b.dataset.ir));
 };
+const NOMEDIA=['Todo domingo','Toda segunda','Toda terça','Toda quarta','Toda quinta','Toda sexta','Todo sábado'];
+const OPREP=k=>{const d=diaSem(k);return{'Todo dia útil':[1,2,3,4,5],[NOMEDIA[d]]:[d],'Segunda, quarta e sexta':[1,3,5],'Terça e quinta':[2,4],'Todos os dias':[0,1,2,3,4,5,6]}};
+// As mais usadas só preenchem o campo; quem grava na hora é o atalho.
+const maisUsadas=()=>{const at=new Set(cfg.atalhos.map(t=>t.texto.replace(/[\s.]+$/,'').toLowerCase())),l=voc.textos.filter(t=>t.n>1&&!at.has(t.texto.replace(/[\s.]+$/,'').toLowerCase())).slice(0,8);return l.length?'<details class="det"><summary class="leve">Mais usadas</summary><div class="atalhos">'+l.map(t=>`<button type="button" data-mu="${esc(t.chave)}">${esc(t.texto.slice(0,90))}</button>`).join('')+'</div></details>':''};
+function usarTexto(chave,agendar){
+  const t=voc.textos.find(x=>x.chave===chave);if(!t)return;
+  $('#tx').value=t.texto;if(cfg.categorias.includes(t.categoria))$('#ct').value=t.categoria;
+  $('#sug').hidden=true;agendar();$('#tx').focus();
+}
+function ligarSugestoes(agendar){
+  const tx=$('#tx'),cx=$('#sug');
+  const mostra=()=>{
+    const l=app.sugerir(voc,tx.value);cx.hidden=!l.length;
+    cx.innerHTML=l.map(t=>`<button type="button" data-su="${esc(t.chave)}">${esc(t.texto.slice(0,120))}<small>${esc(t.categoria)}</small></button>`).join('');
+    cx.querySelectorAll('button').forEach(b=>{b.onclick=()=>usarTexto(b.dataset.su,agendar);b.onkeydown=e=>{
+      const irmao=e.key==='ArrowDown'?b.nextElementSibling:e.key==='ArrowUp'?(b.previousElementSibling||tx):null;
+      if(irmao){e.preventDefault();irmao.focus()}else if(e.key==='Escape'){cx.hidden=true;tx.focus()}}});
+  };
+  tx.oninput=()=>{agendar();mostra()};
+  tx.addEventListener('keydown',e=>{if(cx.hidden)return;if(e.key==='ArrowDown'&&tx.selectionStart===tx.value.length){e.preventDefault();cx.querySelector('button').focus()}else if(e.key==='Escape')cx.hidden=true});
+  main.querySelectorAll('[data-mu]').forEach(b=>b.onclick=()=>usarTexto(b.dataset.mu,agendar));
+}
+// Ditado: escolha de cada aparelho, desligado de início. O Chrome envia o áudio ao Google para transcrever.
+const Fala=window.SpeechRecognition||window.webkitSpeechRecognition;
+const ditadoLigado=()=>{try{return!!Fala&&localStorage.getItem('registro-trabalhos.ditado')==='sim'}catch(e){return false}};
+let falando=null;
+function ligarDitado(agendar){
+  const b=$('#mic');if(!b)return;
+  const para=()=>{if(falando){const f=falando;falando=null;try{f.stop()}catch(e){}}if($('#mic')){$('#mic').textContent='Ditar';$('#mic').setAttribute('aria-pressed','false')}};
+  b.onclick=()=>{
+    if(falando){para();return}
+    const r=new Fala();r.lang='pt-BR';r.continuous=true;r.interimResults=false;
+    r.onresult=e=>{const tx=$('#tx');if(!tx)return;for(let i=e.resultIndex;i<e.results.length;i++)if(e.results[i].isFinal){const t=e.results[i][0].transcript.trim();tx.value+=(tx.value&&!/\s$/.test(tx.value)?' ':'')+(tx.value?t:t.charAt(0).toUpperCase()+t.slice(1))}agendar()};
+    r.onerror=e=>{para();if(e.error!=='aborted'&&e.error!=='no-speech')avisar(e.error==='not-allowed'?'O microfone não foi permitido neste endereço.':'O ditado parou: '+e.error+'. Ele precisa de internet.',true)};
+    r.onend=()=>{if(falando===r)para()};
+    try{r.start();falando=r;b.textContent='Parar ditado';b.setAttribute('aria-pressed','true')}catch(e){avisar('Não foi possível iniciar o ditado aqui.',true)}
+  };
+}
 V.hoje=async m=>{
+  if(falando){try{falando.stop()}catch(e){}falando=null}snapAtual=null;
   await gravarRascunho();
   const hoje=RT.dayKey(Date.now()),sel=(id,o,v,rot)=>`<select id="${id}" aria-label="${rot}">${(v&&!o.includes(v)?[v,...o]:o).map(x=>`<option${x===v?' selected':''}>${esc(x)}</option>`).join('')}</select>`;
-  const a0=edit?await store.get('activities',edit):null,rasc=edit?null:await app.getRascunho(dia),base={texto:'',categoria:cfg.categorias[0],status:'Concluída',docTipo:'RO',docNum:''},v=a0?{...a0,docTipo:a0.docTipo||'RO',...(editBuf&&editBuf.id===edit?editBuf.d:{})}:(rasc?{...base,...rasc}:base);
-  const lst=await app.listar(dia),sealed=!!await store.get('days',dia),s=app.status(),comForm=!sealed||!!a0;
+  const a0=edit?await store.get('activities',edit):null,rasc=edit?null:await app.getRascunho(dia),base={texto:'',categoria:cfg.categorias[0],status:'Concluída',docTipo:'RO',docNum:'',docsExtra:[],horaExec:'',duracao:'',local:'',pessoas:'',prioridade:'Normal',obs:''},v=a0?{...base,...a0,docTipo:a0.docTipo||'RO',...(editBuf&&editBuf.id===edit?editBuf.d:{})}:(rasc?{...base,...rasc}:base);
+  voc=await app.vocabulario();const rot=await app.rotinasDoDia(dia),dDur=typeof v.duracao==='number'?app.durTxt(v.duracao):(v.duracao||''),comDet=!!(v.local||v.pessoas||v.obs||(v.prioridade&&v.prioridade!=='Normal'));let docsX=[...(v.docsExtra||[])];
+  const lst=await app.emOrdem(dia),sealed=!!await store.get('days',dia),s=app.status(),comForm=!sealed||!!a0;
   const todasEv=await store.all('evidences'),evm={};for(const a of lst)evm[a.id]=todasEv.filter(e=>e.atividade===a.id).sort((x,y)=>x.criadoEm<y.criadoEm?-1:1);
   const retBy={};(await store.all('activities')).forEach(x=>{if(x.retificaId)retBy[x.retificaId]=x.id});
   const ausDia=await store.get('config','ausencia-'+dia),anuladaDia=await store.get('config','ausencia-anulada-'+dia),envio=await store.get('config','envio-'+dia);
@@ -170,12 +214,16 @@ V.hoje=async m=>{
   <div class="semana"><button class="redondo" id="sAnt" aria-label="7 dias antes">${ic('esq')}</button><div class="dias">${sem.map(x=>cartaoDia(x,hoje,true)).join('')}</div><button class="redondo" id="sProx" aria-label="7 dias depois"${semFim>=hoje?' disabled':''}>${ic('dir')}</button></div>
   ${AL.length?'<ul class="alertas">'+AL.join('')+'</ul>':''}${copiaSel?painelCopia(copiaSel):''}
   <div class="colunas-hoje"><div>
-  ${comForm?`<section class="card"><label for="tx" class="tit">${edit?(sealed?'Retificar atividade':'Editar atividade'):dia===hoje?'O que você fez?':'Atividade de '+RT.brDate(dia)}</label><textarea id="tx" rows="3">${esc(v.texto)}</textarea>
-  <div class="campos">${sel('ct',cfg.categorias,v.categoria,'Categoria')}${sel('st',app.STATUS,v.status,'Situação')}${sel('dt',cfg.tiposDoc,v.docTipo,'Tipo de documento')}<input id="dn" aria-label="Número do documento" placeholder="Nº do documento" value="${esc(v.docNum)}"></div>
-  <div class="row"><button id="bg" class="pri">${edit?(sealed?'Registrar retificação':'Salvar alteração'):(dia===hoje?'Registrar':'Registrar em '+RT.brDate(dia)+' (retroativo)')}</button>${edit?'<button id="bc" class="sec">Cancelar</button>':''}<span id="rs" class="mut">Ctrl+Enter registra</span></div>
-  ${edit||!cfg.atalhos.length?'':'<div class="atalhos" aria-label="Atalhos">'+cfg.atalhos.map(t=>`<button data-t="${t.id}">${esc(t.texto.replace(/\.$/,''))}</button>`).join('')+'</div>'}</section>`:'<p class="card mut">Este dia está fechado. Para corrigir uma atividade, use Retificar.</p>'}<p id="hm" class="bad" role="alert"></p>
+  ${comForm?`<section class="card"><label for="tx" class="tit">${edit?(sealed?'Retificar atividade':'Editar atividade'):dia===hoje?'O que você fez?':'Atividade de '+RT.brDate(dia)}</label><div class="escreve"><textarea id="tx" rows="3" autocomplete="off" aria-controls="sug">${esc(v.texto)}</textarea><div id="sug" hidden></div></div>
+  <div class="campos"><div><label for="ct">Categoria</label>${sel('ct',cfg.categorias,v.categoria,'Categoria')}</div><div><label for="st">Situação</label>${sel('st',app.STATUS,v.status,'Situação')}</div><div><label for="hx">Hora em que fez</label><input type="time" id="hx" value="${esc(v.horaExec||'')}"></div><div><label for="du">Duração</label><input id="du" placeholder="45 ou 1h30" value="${esc(dDur)}" autocomplete="off"></div></div>
+  <div class="docs-l"><div><label for="dt">Documento</label>${sel('dt',cfg.tiposDoc,v.docTipo,'Tipo de documento')}</div><div><label for="dn">Número</label><input id="dn" value="${esc(v.docNum)}" autocomplete="off"></div><button type="button" class="b sec" id="dmais">Mais um documento</button></div><div id="dchips" class="chips"></div>
+  <details class="det"${comDet?' open':''}><summary class="leve">Local, pessoas, prioridade e observação interna</summary><div class="campos tres"><div><label for="lo">Local ou setor</label><input id="lo" list="l-lo" maxlength="80" value="${esc(v.local||'')}"></div><div><label for="pe">Pessoas envolvidas</label><input id="pe" list="l-pe" maxlength="200" value="${esc(v.pessoas||'')}"></div><div><label for="pr">Prioridade</label>${sel('pr',app.PRIOR,v.prioridade||'Normal','Prioridade')}</div></div>
+  <label for="ob">Observação interna <span class="mut nao">só para você, nunca vai no e-mail nem no dossiê</span></label><textarea id="ob" rows="2">${esc(v.obs||'')}</textarea><datalist id="l-lo">${voc.locais.map(x=>`<option value="${esc(x)}">`).join('')}</datalist><datalist id="l-pe">${voc.pessoas.map(x=>`<option value="${esc(x)}">`).join('')}</datalist></details>
+  <div class="row"><button id="bg" class="pri">${edit?(sealed?'Registrar retificação':'Salvar alteração'):(dia===hoje?'Registrar':'Registrar em '+RT.brDate(dia)+' (retroativo)')}</button>${edit?'<button id="bc" class="sec">Cancelar</button>':''}${ditadoLigado()?'<button type="button" class="sec" id="mic" aria-pressed="false">Ditar</button>':''}<button type="button" class="sec" id="cop">Copiar para revisar no Copilot</button><span id="rs" class="mut"><span class="so-teclado">Ctrl+Enter registra</span></span></div>
+  ${edit||!cfg.atalhos.length?'':'<div class="atalhos" aria-label="Atalhos">'+cfg.atalhos.map(t=>`<button data-t="${t.id}">${esc(t.texto.replace(/\.$/,''))}</button>`).join('')+'</div>'}${edit?'':maisUsadas()}</section>`:'<p class="card mut">Este dia está fechado. Para corrigir uma atividade, use Retificar.</p>'}<p id="hm" class="bad" role="alert"></p>
+  ${rot.length?`<section class="card"><h3 class="tit">${dia===hoje?'Rotinas de hoje':'Rotinas deste dia'}</h3><p class="mut">Só entram no registro quando você confirma.</p>${rot.map(r=>`<div class="rot"><span>${esc(r.texto)}<br><span class="mut">${esc(r.categoria)}</span></span><span class="acoes"><button data-rs="${esc(r.id)}">Fiz</button><button data-rn="${esc(r.id)}">Hoje não</button></span></div>`).join('')}</section>`:''}
   <section class="card"><h3 class="tit">${lst.length?lst.length+(lst.length===1?' atividade':' atividades'):'Nenhuma atividade ainda'}</h3>
-  <div class="linha-tempo">${lst.map(a=>`<article class="ev"><div class="hora h">${hm(a.criadoEm)}</div><div class="no${ST[a.status]||''}"></div><div><div class="txt pre">${esc(a.texto)}</div><div class="meta">${esc(a.categoria)}, ${esc(a.status.toLowerCase())}${a.docNum?`, <b>${esc(a.docTipo)} ${esc(a.docNum)}</b>`:''}</div>${a.retroativo?`<div class="wa meta">Registrada depois, em ${esc(dh(a.criadoEm).slice(0,10))}</div>`:''}${retBy[a.id]?'<div class="wa meta">Retificada</div>':''}${a.retificaId?'<div class="meta">Retificação de registro fechado</div>':''}${evm[a.id].length?'<ul class="anexos">'+evm[a.id].map(e=>`<li>${esc(e.nome)}${sealed?'':` <a href="#" data-r="${e.id}" aria-label="Remover ${esc(e.nome)}">remover</a>`}</li>`).join('')+'</ul>':''}<div class="acoes">${sealed?`<button data-e="${a.id}">Retificar</button>`:`<button data-e="${a.id}">Editar</button><button data-a="${a.id}">Anexar</button><button data-x="${a.id}">Excluir</button>`}</div></div></article>`).join('')||`<p class="mut">${sealed?'Nada foi registrado neste dia.':'Escreva acima ou use um atalho. Ela aparece aqui e no pátio.'}</p>`}</div>
+  <div class="linha-tempo">${lst.map(a=>`<article class="ev"><div class="hora h">${app.horaDe(a)||'—'}</div><div class="no${ST[a.status]||''}"></div><div><div class="txt pre">${esc(a.texto)}</div><div class="meta">${esc(a.categoria)}, ${esc(a.status.toLowerCase())}${app.docsTxt(a).length?`, <b>${esc(app.docsTxt(a).join(', '))}</b>`:''}${a.horaExec&&a.duracao?`, ${esc(app.periodo(a))}`:''}</div>${app.complemento(a)?`<div class="meta">${esc(app.complemento(a))}</div>`:''}${a.obs?`<div class="obs pre"><b>Observação interna:</b> ${esc(a.obs)}</div>`:''}${a.retroativo?`<div class="wa meta">Registrada depois, em ${esc(dh(a.criadoEm).slice(0,10))}</div>`:a.horaExec&&a.horaExec!==hm(a.criadoEm)?`<div class="meta">Registrada às ${hm(a.criadoEm)}</div>`:''}${retBy[a.id]?'<div class="wa meta">Retificada</div>':''}${a.retificaId?'<div class="meta">Retificação de registro fechado</div>':''}${evm[a.id].length?'<ul class="anexos">'+evm[a.id].map(e=>`<li>${esc(e.nome)}${sealed?'':` <a href="#" data-r="${e.id}" aria-label="Remover ${esc(e.nome)}">remover</a>`}</li>`).join('')+'</ul>':''}<div class="acoes">${sealed?`<button data-e="${a.id}">Retificar</button>`:`<button data-e="${a.id}">Editar</button><button data-a="${a.id}">Anexar</button>${a.rotinaId?'':`<button data-rt="${a.id}">Repetir</button>`}<button data-x="${a.id}">Excluir</button>`}</div></div></article>`).join('')||`<p class="mut">${sealed?'Nada foi registrado neste dia.':'Escreva acima ou use um atalho. Ela aparece aqui e no pátio.'}</p>`}</div>
   ${lst.length&&!sealed?'<details id="lote"><summary class="leve">Anexar várias fotos ou PDFs de uma vez</summary><div class="row"><select id="lotAt" aria-label="Atividade que recebe os arquivos" style="flex:1 1 200px">'+lst.map(a=>'<option value="'+a.id+'">'+esc(a.texto.slice(0,60))+'</option>').join('')+'</select><input type="file" id="lotF" aria-label="Arquivos" accept="image/jpeg,image/png,application/pdf" multiple style="width:auto;flex:1 1 200px"><button id="lotB">Anexar</button></div></details>':''}</section></div>
   <aside class="lado"><div class="ind">${ind(lst.length,(lst.length===1?'atividade ':'atividades ')+(dia===hoje?'hoje':'no dia'),'painel')}${ind(venc.length,venc.length===1?'pendência vencida':'pendências vencidas','pend',true)}${ind(docsAb.length,docsAb.length===1?'documento em aberto':'documentos em aberto','docs')}${ind(nAtr,nAtr===1?'dia sem fechar ou enviar':'dias sem fechar ou enviar','cal',true)}</div>
   <section class="card"><h3 class="tit">Documentos em aberto</h3>${docsAb.slice(0,6).map(x=>`<div class="doc-l"><b>${esc(x.doc)}</b>${x.ultimaData?` <span class="mut">desde ${RT.brDate(x.ultimaData).slice(0,5)}</span>`:''}<div class="mut">${x.ultimoTexto?esc(x.ultimoTexto.slice(0,110)):x.pendencias+' pendência(s)'}</div></div>`).join('')||'<p class="mut">Nenhum RO, DC ou requisição em acompanhamento.</p>'}</section>
@@ -186,17 +234,29 @@ V.hoje=async m=>{
   const err=e=>{if($('#hm'))$('#hm').textContent=e.message;avisar(e.message,true)},done=()=>{largarEdicao();return re('hoje')};
   ligarPatio(m);
   $('#dd').onchange=async e=>{await gravarRascunho();const n=e.target.value||hoje;dia=n>hoje?hoje:n;copiaSel=null;largarEdicao();re('hoje')};
-  m.querySelectorAll('[data-t]').forEach(b=>{const t=cfg.atalhos.find(x=>x.id===b.dataset.t);if(t)acao(b,async()=>{try{await app.criar({diaRef:dia,texto:t.texto,categoria:t.categoria,status:'Concluída'});await done()}catch(e){err(e)}})});
+  m.querySelectorAll('[data-t]').forEach(b=>{const t=cfg.atalhos.find(x=>x.id===b.dataset.t);if(t)acao(b,async()=>{try{const a=await app.criar({diaRef:dia,texto:t.texto,categoria:t.categoria,status:'Concluída'});await done();comDesfazer(a)}catch(e){err(e)}})});
   m.querySelectorAll('[data-e]').forEach(b=>b.onclick=async()=>{await gravarRascunho();editBuf=null;edit=b.dataset.e;await re('hoje');const t=$('#tx');if(t){t.scrollIntoView({block:'center'});t.focus()}});
   m.querySelectorAll('[data-x]').forEach(b=>acao(b,async()=>{const n=evm[b.dataset.x].length;if(!await perguntar({titulo:'Excluir esta atividade?',texto:'O log registra a exclusão, sem o conteúdo.'+(n?'\n'+n+' evidência(s) anexada(s) também serão apagadas.':''),ok:'Excluir',perigo:true}))return;try{const r=await app.excluir(b.dataset.x);if(r.reabertas)avisar('A pendência que deu origem a esta atividade voltou a ficar em aberto.');await done()}catch(e){err(e)}}));
   if($('#bc'))$('#bc').onclick=done;
-  const snap=()=>({texto:$('#tx').value,categoria:$('#ct').value,status:$('#st').value,docTipo:$('#dt').value,docNum:$('#dn').value});
+  const comDesfazer=a=>avisar('Registrada: '+a.texto.slice(0,60),false,{rotulo:'Desfazer',fn:async()=>{try{await app.excluir(a.id);await re('hoje');avisar('Registro desfeito.')}catch(e){err(e)}}});
+  const snap=()=>({texto:$('#tx').value,categoria:$('#ct').value,status:$('#st').value,docTipo:$('#dt').value,docNum:$('#dn').value,docsExtra:docsX,horaExec:$('#hx').value,duracao:$('#du').value,local:$('#lo').value,pessoas:$('#pe').value,prioridade:$('#pr').value,obs:$('#ob').value});
+  snapAtual=comForm?snap:null;
+  m.querySelectorAll('[data-rs]').forEach(b=>acao(b,async()=>{try{const a=await app.confirmarRotina(dia,b.dataset.rs);await re('hoje');comDesfazer(a)}catch(e){err(e)}}));
+  m.querySelectorAll('[data-rn]').forEach(b=>acao(b,async()=>{try{await app.dispensarRotina(dia,b.dataset.rn);await re('hoje')}catch(e){err(e)}}));
+  m.querySelectorAll('[data-rt]').forEach(b=>acao(b,async()=>{try{const a=lst.find(x=>x.id===b.dataset.rt),op=OPREP(dia),r=await perguntar({titulo:'Repetir esta atividade',texto:a.texto+'\n\nEla aparece como sugestão nos dias escolhidos e só é registrada quando você confirmar.',ok:'Criar rotina',campos:[{id:'q',rotulo:'Quando',opcoes:Object.keys(op)}]});if(!r)return;await app.novaRotina({dias:op[r.q],categoria:a.categoria,texto:a.texto});cfg=await app.getConfig();avisar('Rotina criada. Para mudar ou remover, abra Ajustes.')}catch(e){err(e)}}));
   const agendar=()=>{
     if(edit){editBuf={id:edit,d:snap()};return}
     rascPend={dia,d:snap()};clearTimeout(rascTmr);
     rascTmr=setTimeout(async()=>{try{if(await gravarRascunho()&&$('#rs'))$('#rs').textContent='Rascunho salvo às '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})}catch(e){avisar('Rascunho não salvo: '+e.message,true)}},800);
   };
-  if(comForm){['#tx','#dn'].forEach(s=>$(s).oninput=agendar);['#ct','#st','#dt'].forEach(s=>$(s).onchange=agendar)}
+  if(comForm){
+    ['#dn','#hx','#du','#lo','#pe','#ob'].forEach(s=>$(s).oninput=agendar);['#ct','#st','#dt','#pr'].forEach(s=>$(s).onchange=agendar);
+    const chips=()=>{$('#dchips').innerHTML=docsX.map((d,i)=>`<span class="chip">${esc(d.tipo+' '+d.num)}<button type="button" data-dc="${i}" aria-label="Tirar ${esc(d.tipo+' '+d.num)}">×</button></span>`).join('');$('#dchips').querySelectorAll('[data-dc]').forEach(b=>b.onclick=()=>{docsX=docsX.filter((_,i)=>i!==+b.dataset.dc);chips();agendar()})};
+    chips();
+    $('#dmais').onclick=()=>{const n=$('#dn').value.trim(),t=$('#dt').value;if(!n){avisar('Digite o número do documento antes de incluir mais um.',true);$('#dn').focus();return}if(!docsX.some(d=>d.tipo===t&&d.num===n))docsX=[...docsX,{tipo:t,num:n}];$('#dn').value='';chips();agendar();$('#dn').focus()};
+    ligarSugestoes(agendar);ligarDitado(agendar);
+    acao($('#cop'),async()=>{const t=$('#tx').value.trim();if(!t){avisar('Escreva a atividade antes de copiar.',true);return}await navigator.clipboard.writeText('Revise a ortografia e a clareza do texto abaixo, sem mudar fatos, nomes, horários ou números. Devolva só o texto revisado.\n\n'+t);avisar('Texto copiado. Cole no Copilot, revise e traga de volta.')});
+  }
   if($('#bauth'))acao($('#bauth'),async()=>{try{if(await hRef.requestPermission({mode:'readwrite'})==='granted'){await app.useDir(hRef);precisaAutorizar=false;alertaPasta=await app.verificarPasta();re('hoje')}else err(new Error('Permissão não concedida.'))}catch(e){err(e)}});
   acao($('#bsel'),async()=>{try{if(await confirmarSelagem(dia))await done()}catch(e){err(e)}});
   acao($('#bcp'),async()=>{try{if(lst.length&&!await perguntar({titulo:'Somar cópias a este dia?',texto:'O dia já tem atividades. As cópias serão somadas a elas.',ok:'Continuar'}))return;const c=await app.atividadesDiaAnterior(dia);if(!c){avisar('Não há dia anterior com registro.');return}copiaSel=c;await done()}catch(e){err(e)}});
@@ -308,7 +368,7 @@ V.hist=async m=>{
   <p id="fn" class="mut"></p><div class="card"><table id="fr"></table></div>
   <h2 style="font-size:16px">Log de auditoria</h2><div class="card"><div class="row"><label>Tipo <select id="lt"><option value="">Todos</option>${tipos.map(t=>`<option>${esc(t)}</option>`).join('')}</select></label><button id="lb">Consultar</button></div><table id="lg"></table></div>`;
   const f=()=>({de:$('#fde').value,ate:$('#fate').value,categoria:$('#fcat').value,documento:$('#fdoc').value.trim(),texto:$('#ftx').value.trim(),retroativos:$('#fret').checked});
-  const linha=a=>`<tr><td class="h">${RT.brDate(a.diaRef)}<br>${esc(hm(a.criadoEm))}</td><td>${esc(a.categoria)}<br><span class="mut">${esc(a.status)}</span></td><td><span class="pre">${esc(a.texto)}</span>${a.docNum?`<br><span class="h">${esc(a.docTipo)} ${esc(a.docNum)}</span>`:''}</td><td>${a.selado?'<span class="ok">fechado</span>':'<span class="wa">aberto</span>'}${a.evidencias?' · '+a.evidencias+' evid.':''}${a.retroativo?' · retroativo':''}${a.retificaId?' · retificação':''}</td></tr>`;
+  const linha=a=>`<tr><td class="h">${RT.brDate(a.diaRef)}<br>${esc(app.horaDe(a)||hm(a.criadoEm))}</td><td>${esc(a.categoria)}<br><span class="mut">${esc(a.status)}</span></td><td><span class="pre">${esc(a.texto)}</span>${app.docsTxt(a).length?`<br><b>${esc(app.docsTxt(a).join(', '))}</b>`:''}${app.complemento(a)?`<br><span class="mut">${esc(app.complemento(a))}</span>`:''}</td><td>${a.selado?'<span class="ok">fechado</span>':'<span class="wa">aberto</span>'}${a.evidencias?' · '+a.evidencias+' evid.':''}${a.retroativo?' · retroativo':''}${a.retificaId?' · retificação':''}</td></tr>`;
   const run=async()=>{const r=await app.buscar(f());$('#fn').textContent=r.length+' atividade(s) encontrada(s)'+(r.length>500?'; mostrando 500 (exporte o CSV para o restante)':'')+'.';$('#fr').innerHTML=r.slice(0,500).map(linha).join('')||'<tr><td class="mut">Nada encontrado.</td></tr>'};
   acao($('#fb'),run);
   acao($('#fcsv'),async()=>{await baixarArquivo('registro-trabalhos-busca-'+RT.dayKey(Date.now())+'.csv',await app.exportarCsv(f()),'text/csv;charset=utf-8');$('#fn').textContent='CSV gerado com o filtro atual.'});
@@ -360,7 +420,8 @@ V.guia=async m=>{
   m.innerHTML=`<h2>Guia de uso</h2>
   <section class="card"><h3 class="tit">Rotina do dia</h3>
   <ol>
-    <li><b>Registrar:</b> escreva a atividade em Hoje assim que ela acontecer, ou use um atalho. Cada uma vira um contêiner no pátio, no horário do registro.</li>
+    <li><b>Registrar:</b> escreva a atividade em Hoje ou use um atalho. Se registrar depois, informe a hora em que fez: ela vale para o pátio e para o e-mail, que também mostra a hora do registro.</li>
+    <li><b>Rotinas:</b> use Repetir em uma atividade para que ela apareça nos dias certos. Só entra no registro quando você toca em Fiz.</li>
     <li><b>Evidências:</b> anexe fotos ou PDFs à atividade correspondente.</li>
     <li><b>Pendências:</b> importe o backup do app de tarefas quando precisar. A baixa cria a atividade no dia, então dê baixa só depois de concluir.</li>
     <li><b>Fechar o dia:</b> confira o resumo e feche. Depois disso, o dia só aceita retificação.</li>
@@ -433,9 +494,22 @@ V.int=async m=>{
   });
   await show();
 };
+const SIGLA=['dom','seg','ter','qua','qui','sex','sab'];
+const diasTxt=d=>d.length===7?'todos':d.join()==='1,2,3,4,5'?'úteis':d.map(x=>DOW[x]).join(', ');
+function lerRotinas(txt,cats,atuais){
+  let max=atuais.reduce((m,x)=>Math.max(m,+x.id.slice(1)||0),0);const livres=[...atuais];
+  return txt.split('\n').map(l=>l.trim()).filter(Boolean).map((l,i)=>{
+    const p=l.split('|').map(x=>x.trim()),n='Rotina '+(i+1)+': ';
+    if(p.length<3||!p.slice(2).join('|'))throw new Error(n+'use "dias | Categoria | texto".');
+    const dias=[...new Set(p[0].split(/[,\s]+/).filter(Boolean).flatMap(d=>{const k=d.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();if(k==='todos')return[0,1,2,3,4,5,6];if(k==='uteis')return[1,2,3,4,5];const q=SIGLA.indexOf(k.slice(0,3));if(q<0)throw new Error(n+'dia desconhecido: '+d+'.');return[q]}))].sort();
+    if(!cats.includes(p[1]))throw new Error(n+'a categoria "'+p[1]+'" não existe.');
+    const texto=p.slice(2).join('|').trim(),j=livres.findIndex(r=>r.texto===texto);
+    return{id:j>=0?livres.splice(j,1)[0].id:'R'+(++max),dias,categoria:p[1],texto};
+  });
+}
 V.cfg=async m=>{
   const j=c=>c.join('\n');
-  m.innerHTML=`<h2>Configurações</h2><div class="card"><label for="nm">Seu nome (vai no assunto do e-mail)</label><input id="nm" value="${esc(cfg.nome||'')}"><label for="p">Para (um e-mail por linha)</label><textarea id="p" rows="3">${esc(j(cfg.para))}</textarea><label for="c">Cc</label><textarea id="c" rows="2">${esc(j(cfg.cc))}</textarea><label for="ca">Categorias (uma por linha)</label><textarea id="ca" rows="6">${esc(j(cfg.categorias))}</textarea><label for="mSau">Saudação do e-mail</label><input id="mSau" value="${esc(cfg.modeloEmail.saudacao)}"><label for="mAb">Abertura do e-mail (use {quando} para a data)</label><input id="mAb" value="${esc(cfg.modeloEmail.abertura)}"><label for="mAss">Assinatura (última linha do e-mail)</label><input id="mAss" value="${esc(cfg.modeloEmail.assinatura)}"><label for="td">Tipos de documento (um por linha)</label><textarea id="td" rows="5">${esc(j(cfg.tiposDoc))}</textarea><label for="at">Atalhos (Categoria | texto, um por linha)</label><textarea id="at" rows="3">${esc(cfg.atalhos.map(t=>t.categoria+' | '+t.texto).join('\n'))}</textarea><label for="js">Jornada às sextas</label><input id="js" value="${esc(cfg.jornada.sexta)}"><label for="jd">Jornada nos demais dias</label><input id="jd" value="${esc(cfg.jornada.demais)}"><div class="row"><button id="bs">Salvar configurações</button></div><p id="cm" class="mut"></p></div>`;
+  m.innerHTML=`<h2>Configurações</h2><div class="card"><label for="nm">Seu nome (vai no assunto do e-mail)</label><input id="nm" value="${esc(cfg.nome||'')}"><label for="p">Para (um e-mail por linha)</label><textarea id="p" rows="3">${esc(j(cfg.para))}</textarea><label for="c">Cc</label><textarea id="c" rows="2">${esc(j(cfg.cc))}</textarea><label for="ca">Categorias (uma por linha)</label><textarea id="ca" rows="6">${esc(j(cfg.categorias))}</textarea><label for="mSau">Saudação do e-mail</label><input id="mSau" value="${esc(cfg.modeloEmail.saudacao)}"><label for="mAb">Abertura do e-mail (use {quando} para a data)</label><input id="mAb" value="${esc(cfg.modeloEmail.abertura)}"><label for="mAss">Assinatura (última linha do e-mail)</label><input id="mAss" value="${esc(cfg.modeloEmail.assinatura)}"><label for="td">Tipos de documento (um por linha)</label><textarea id="td" rows="5">${esc(j(cfg.tiposDoc))}</textarea><label for="at">Atalhos (Categoria | texto, um por linha)</label><textarea id="at" rows="3">${esc(cfg.atalhos.map(t=>t.categoria+' | '+t.texto).join('\n'))}</textarea><label for="rot">Rotinas (dias | Categoria | texto, uma por linha)</label><p class="mut" style="margin:0 0 4px">Dias: seg, ter, qua, qui, sex, sáb, dom, úteis ou todos. Exemplo: seg, qua | Reunião | Reunião de alinhamento.</p><textarea id="rot" rows="3">${esc(cfg.rotinas.map(r=>diasTxt(r.dias)+' | '+r.categoria+' | '+r.texto).join('\n'))}</textarea>${Fala?'<label><input type="checkbox" id="dit"'+(ditadoLigado()?' checked':'')+'> Ditado por voz neste aparelho</label><p class="mut" style="margin:0">O Chrome envia o áudio ao Google para transcrever. Deixe desligado no PC do trabalho.</p>':''}<label for="js">Jornada às sextas</label><input id="js" value="${esc(cfg.jornada.sexta)}"><label for="jd">Jornada nos demais dias</label><input id="jd" value="${esc(cfg.jornada.demais)}"><div class="row"><button id="bs">Salvar configurações</button></div><p id="cm" class="mut"></p></div>`;
   const ls=v=>v.split('\n').map(s=>s.trim()).filter(Boolean);
   acao($('#bs'),async()=>{
     const ok=/^([01]\d|2[0-3])(:[0-5]\d)?x([01]\d|2[0-3])(:[0-5]\d)?$/;
@@ -446,7 +520,9 @@ V.cfg=async m=>{
     const mails=[...ls($('#p').value),...ls($('#c').value)],ruim=mails.find(x=>!/^[^\s@;,<>]+@[^\s@;,<>]+\.[^\s@;,<>]+$/.test(x));
     if(ruim){$('#cm').textContent='E-mail inválido: '+ruim+'. Use um endereço por linha.';return}
     const tipos=ls($('#td').value);if(!tipos.length||new Set(tipos).size!==tipos.length){$('#cm').textContent='Tipos de documento: informe ao menos um, sem repetição.';return}
-    cfg=await app.setConfig({nome:$('#nm').value.trim(),modeloEmail:{saudacao:$('#mSau').value.trim()||'Bom dia.',abertura:$('#mAb').value.trim()||'Segue atividades realizadas {quando}.',assinatura:$('#mAss').value.trim()||'At.'},tiposDoc:tipos,categorias:cats,atalhos:at,para:ls($('#p').value),cc:ls($('#c').value),jornada:{sexta:$('#js').value.trim(),demais:$('#jd').value.trim()}});
+    let rotinas;try{rotinas=lerRotinas($('#rot').value,cats,cfg.rotinas)}catch(e){$('#cm').textContent=e.message;return}
+    if($('#dit'))guardar('ditado',$('#dit').checked?'sim':'nao');
+    cfg=await app.setConfig({rotinas,nome:$('#nm').value.trim(),modeloEmail:{saudacao:$('#mSau').value.trim()||'Bom dia.',abertura:$('#mAb').value.trim()||'Segue atividades realizadas {quando}.',assinatura:$('#mAss').value.trim()||'At.'},tiposDoc:tipos,categorias:cats,atalhos:at,para:ls($('#p').value),cc:ls($('#c').value),jornada:{sexta:$('#js').value.trim(),demais:$('#jd').value.trim()}});
     $('#cm').textContent='Configurações salvas.';
   });
 };
@@ -499,7 +575,7 @@ function conferirVirada(){
   if(!estava||edit)return;
   if(rascPend)rascPend.dia=h;
   dia=h;copiaSel=null;avisar('Novo dia: os registros agora entram em '+RT.brDate(h)+'.');
-  if(atual==='hoje'){const t=$('#tx');if(t&&t.value.trim())rascPend={dia:h,d:{texto:t.value,categoria:$('#ct').value,status:$('#st').value,docTipo:$('#dt').value,docNum:$('#dn').value}};go('hoje')}
+  if(atual==='hoje'){const t=$('#tx');if(t&&t.value.trim()&&snapAtual)rascPend={dia:h,d:snapAtual()};go('hoje')}
 }
 setInterval(conferirVirada,30000);
 addEventListener('focus',conferirVirada);
@@ -519,6 +595,23 @@ $('#aj').onclick=()=>go('cfg');
 const pintarTema=()=>{const e=document.documentElement.dataset.theme==='dark',b=$('#tema');b.innerHTML=ic(e?'sol':'lua');b.setAttribute('aria-label',e?'Usar tema claro':'Usar tema escuro');b.title=b.getAttribute('aria-label')};
 $('#tema').onclick=()=>{const t=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=t;guardar('tema',t);pintarTema()};
 pintarTema();
+// Atalhos de teclado. As letras soltas só valem fora dos campos de texto.
+const AJUDA='Ctrl+Enter: registrar\nAlt+N: nova atividade\nAlt+S: fechar o dia\nAlt+1 a Alt+6: trocar de tela\n[ e ]: dia anterior e dia seguinte, em Hoje\n/: buscar\n?: mostrar esta lista';
+document.addEventListener('keydown',async e=>{
+  if(document.querySelector('dialog[open]')||e.ctrlKey||e.metaKey)return;
+  if(e.altKey){
+    const n='123456'.indexOf(e.key);
+    if(n>=0&&e.key){e.preventDefault();go(NAV[n].abas[0][0]);return}
+    const k=e.key.toLowerCase();
+    if(k==='n'){e.preventDefault();largarEdicao();if(atual!=='hoje'||!$('#tx'))await go('hoje');if($('#tx'))$('#tx').focus()}
+    else if(k==='s'){e.preventDefault();if(atual!=='hoje')await go('hoje');if($('#bsel'))$('#bsel').click();else avisar('Este dia já está fechado.')}
+    return;
+  }
+  const a=document.activeElement;if(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))return;
+  if(e.key==='/'){e.preventDefault();$('#busca-global').focus()}
+  else if(e.key==='?')perguntar({titulo:'Atalhos de teclado',texto:AJUDA,ok:'Entendi'});
+  else if((e.key==='['||e.key===']')&&atual==='hoje'){const h=RT.dayKey(Date.now()),k=somaDias(dia,e.key==='['?-1:1);if(k<=h){await gravarRascunho();dia=k;copiaSel=null;largarEdicao();re('hoje')}}
+});
 // Menu Mais: fecha ao clicar fora ou com Esc.
 document.addEventListener('click',e=>document.querySelectorAll('details.mais[open]').forEach(d=>{if(!d.contains(e.target))d.open=false}));
 document.addEventListener('keydown',e=>{if(e.key==='Escape')document.querySelectorAll('details.mais[open]').forEach(d=>{d.open=false})});

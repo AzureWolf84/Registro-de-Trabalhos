@@ -1,5 +1,11 @@
 # Histórico de versões
 
+## 1.8.0 (2026-12-28)
+- Hora em que fez e duração em cada atividade. O e-mail mostra a hora da execução e a do registro.
+- Local, pessoas, prioridade e observação interna, que nunca sai no e-mail nem no dossiê; vários documentos por atividade.
+- Atalho com Desfazer, sugestões ao digitar, lista das mais usadas e rotinas que só entram quando confirmadas.
+- Copiar para revisar no Copilot, ditado opcional por aparelho e atalhos de teclado (tecla ?).
+
 ## 1.7.0 (2026-12-28)
 - Visual novo em azul e laranja, com tema claro e escuro, e seis telas no lugar de onze.
 - Tela Hoje com o pátio do dia: cada atividade aparece no horário, sobre a jornada. Quatro indicadores e linha do tempo.
