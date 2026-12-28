@@ -1,5 +1,12 @@
 # Histórico de versões
 
+## 1.9.0 (2026-12-28)
+- Evidência guardada no arquivo original, sem recompressão, com miniatura, legenda obrigatória e data da câmera.
+- Fotos, PDF, Word, Excel, CSV, e-mails (.msg, .eml) e vídeos, sem limite de tamanho e com aviso.
+- Anexar antes de registrar, arrastar, colar com Ctrl+V e câmera do tablet; visualizador com download do original.
+- Dossiê com miniatura na atividade e anexo fotográfico: cada página de PDF vira imagem.
+- Remover uma evidência apaga também a cópia na pasta de backup.
+
 ## 1.8.0 (2026-12-28)
 - Hora em que fez e duração em cada atividade. O e-mail mostra a hora da execução e a do registro.
 - Local, pessoas, prioridade e observação interna, que nunca sai no e-mail nem no dossiê; vários documentos por atividade.

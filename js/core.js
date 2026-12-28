@@ -119,7 +119,7 @@ function criarTrava(nome){
   };
 }
 
-const VERSAO_APP='1.8.0';
+const VERSAO_APP='1.9.0';
 const DEF={id:'main',nome:'',
   para:[],
   cc:[],
@@ -268,7 +268,7 @@ function makeApp(store,now=()=>Date.now()){
   async function apagarAtividade(a,extra=[]){
     const evid=await evDe(a.id);
     await store.lote([['activities',null,a.id],...evid.map(e=>['evidences',null,e.id]),...extra]);
-    for(const e of evid)await store.del('evidenceBytes',e.id);
+    await apagarConteudo(evid);
     return evid;
   }
   const byTime=(x,y)=>x.criadoEm<y.criadoEm?-1:1;
@@ -388,7 +388,7 @@ function makeApp(store,now=()=>Date.now()){
     ctx=ctx||await contextoItens();
     const hs=[],cobre=p=>!modelo||modelo.some(i=>i.startsWith(p));
     for(const a of ctx.atv.get(k)||[])hs.push(await sha256(canon(a)));
-    for(const e of ctx.evi.get(k)||[])hs.push(e.hash);
+    for(const e of ctx.evi.get(k)||[]){hs.push(e.hash);if(e.legenda&&cobre('legenda:'))hs.push('legenda:'+await sha256(canon({id:e.id,atividade:e.atividade,nome:e.nome,legenda:e.legenda})))}
     for(const[p,id] of[['ausencia:','ausencia-'+k],['retrato:','retrato-'+k]]){
       if(!cobre(p))continue;
       const o=await store.get('config',id);if(o)hs.push(p+await sha256(canon(o)));
@@ -499,7 +499,7 @@ function makeApp(store,now=()=>Date.now()){
       para:r.cfg.para,cc:r.cfg.cc,ausencia:motivoAus,anulada:!!anulada,atividades,
       baixas:(foto?foto.baixas:r.bai.filter(p=>!p.atividadeId)).map(p=>({titulo:p.titulo,feito:brDate(p.baixa).slice(0,5)})),
       pendencias:pend.map(p=>({titulo:p.titulo+(p.status==='done'?' (concluída, aguardando baixa)':''),prazo:p.prazo?brDate(p.prazo).slice(0,5):''})),
-      evidencias:r.ev.map(e=>({id:e.id,nome:e.nome,hash:e.hash})),selo:r.sealed.seal};
+      evidencias:r.ev.map(e=>({id:e.id,nome:(e.legenda?e.legenda+', ':'')+e.nome,hash:e.hash})),selo:r.sealed.seal};
   }
   const marcas=a=>(a.retif?' (retificação do registro de '+a.retif+')':'')+(a.retro?' (registrado depois, em '+a.retro+')':'');
   const naLista=a=>(a.hora?a.hora+' - ':'')+a.texto+marcas(a)+(a.comp?'\n'+a.comp+'.':'')+(a.hora&&a.hora.slice(0,5)!==a.registro&&!a.retro?'\nRegistrada às '+a.registro+'.':'');
@@ -561,24 +561,27 @@ function makeApp(store,now=()=>Date.now()){
       texto:formato==='tabela'?textoTabela(c):textoLista(c),
       html:htmlCorpo(c,formato)};
   }
-  async function dossie(k){
+  const tamTxt=n=>n<1024?n+' B':n<1048576?Math.round(n/1024)+' KB':(n/1048576).toFixed(1).replace('.',',')+' MB';
+  // "imagens(evidência, conteúdo)" vem da interface e devolve {mini, paginas, total} em data: URI. PDF vira uma imagem por página.
+  async function dossie(k,imagens=null){
     const r=await registroDoDia(k);
     if(!r.sealed)throw new Error('Dossiê só para dia fechado.');
     const integ=await verifyAll(),fotos=new Map((await conferirFotos(k)).map(p=>[p.id,p.problema]));
     const anul=await store.get('config','ausencia-anulada-'+k);
-    const b64=u=>{let s='';for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s)};
     const retBy={};
     for(const x of await store.all('activities'))if(x.retificaId)retBy[x.retificaId]=x.id;
     const H=[];
-    H.push('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Dossiê '+escH(brDate(k))+'</title><style>body{font:12px/1.4 Arial,sans-serif;color:#111;margin:20px}h1{font-size:17px}h2{font-size:14px;margin-top:18px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #999;padding:4px;vertical-align:top;text-align:left}.h{font-family:Consolas,monospace;font-size:10px;word-break:break-all}img{max-width:300px;border:1px solid #999;margin:4px 0}@media print{@page{margin:12mm}}</style></head><body>');
+    H.push('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Dossiê '+escH(brDate(k))+'</title><style>body{font:12px/1.4 Arial,sans-serif;color:#111;margin:20px}h1{font-size:17px}h2{font-size:14px;margin-top:18px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #999;padding:4px;vertical-align:top;text-align:left}.h{font-family:Consolas,monospace;font-size:10px;word-break:break-all}img{border:1px solid #999}.mini{max-width:110px;max-height:90px;display:block;margin:0 0 2px}td figure{margin:0 0 8px}td figcaption{font-size:11px}.pag{page-break-before:always;break-before:page}.pag img,.foto img{display:block;max-width:100%;max-height:235mm;margin:6px auto 0}.foto{break-inside:avoid;margin:0 0 18px}.foto img{max-height:150mm;margin-left:0}@media print{@page{margin:12mm}thead{display:table-header-group}tr{break-inside:avoid}}</style></head><body>');
     H.push('<h1>Dossiê de registro de trabalhos · '+escH(brDate(k))+' ('+escH(weekday(k))+')</h1>');
     H.push('<p>Jornada: '+escH(jornadaPara(k,r.cfg))+' · Fechado em '+escH(dataHora(r.sealed.at))+'</p>');
     H.push('<p>Integridade do sistema (log de auditoria, cadeia de selos e evidências do dia): '+(integ.ok&&!fotos.size?'confere':'<b>FALHA</b>')+'</p>');
     H.push('<p class="h">Selo do dia: '+escH(r.sealed.seal)+'</p>');
     if(r.aus)H.push('<p>Dia de ausência: '+escH(r.aus.motivo)+'.'+(anul?' <b>Ausência anulada por correção em '+escH(brDate(anul.correcaoEm))+'.</b> Motivo: '+escH(anul.motivoCorrecao)+'.':'')+'</p>');
+    const vis=new Map();
+    if(imagens)for(const e of r.ev){const b=await conteudo(e.id);if(b&&!fotos.has(e.id))try{vis.set(e.id,await imagens(e,b))}catch(x){vis.set(e.id,{paginas:[],erro:x.message})}}
     H.push('<h2>Atividades</h2><table><tr><th>Execução</th><th>Registrado</th><th>Categoria</th><th>Status</th><th>Atividade</th><th>Documento</th><th>Evidências</th></tr>');
     for(const a of [...r.acts].sort(porHora)){
-      const ev=r.ev.filter(e=>e.atividade===a.id).map(e=>escH(e.id)+' '+escH(e.nome)).join('<br>');
+      const ev=r.ev.filter(e=>e.atividade===a.id).map(e=>{const v=vis.get(e.id);return'<figure>'+(v&&v.mini?'<img class="mini" src="'+escH(v.mini)+'" alt="">':'')+'<figcaption><b>'+escH(e.id)+'</b> '+escH(e.legenda||e.nome)+'</figcaption></figure>'}).join('');
       let t='<span style="white-space:pre-wrap">'+escH(a.texto)+'</span>';
       if(a.retificaId){const o=await store.get('activities',a.retificaId);t+='<br><i>Retificação do registro '+escH(a.retificaId)+(o?' ('+escH(brDate(o.diaRef))+')':'')+'</i>'}
       if(retBy[a.id])t+='<br><i>Retificado pelo registro '+escH(retBy[a.id])+'</i>';
@@ -588,12 +591,16 @@ function makeApp(store,now=()=>Date.now()){
     H.push('</table>');
     if(r.bai.length){H.push('<h2>Pendências baixadas</h2><ul>');for(const p of r.bai)H.push('<li>'+escH(p.titulo)+' (Feito '+escH(brDate(p.baixa).slice(0,5))+')</li>');H.push('</ul>')}
     if(r.ev.length){
-      H.push('<h2>Evidências</h2>');
-      for(const e of r.ev){
-        H.push('<p><b>'+escH(e.id)+'</b> · '+escH(e.nome)+' · '+escH(e.tipo)+' · '+e.tamanho+' bytes · criada em '+escH(dataHora(e.criadoEm))+'<br><span class="h">SHA-256 '+escH(e.hash)+'</span></p>');
-        if(fotos.has(e.id))H.push('<p><b>FALHA: '+escH(fotos.get(e.id))+'.</b></p>');
-        if(e.tipo.indexOf('image/')===0){const bb=await store.get('evidenceBytes',e.id);if(bb&&bb.bytes)H.push('<img src="data:'+escH(e.tipo)+';base64,'+b64(bb.bytes)+'">')}
-        else H.push('<p><i>PDF: o arquivo original fica preservado na pasta de backup e não é incorporado a este dossiê.</i></p>');
+      H.push('<h2>Evidências</h2><table><tr><th>Nº</th><th>Legenda</th><th>Arquivo</th><th>Tamanho</th><th>Anexada em</th><th>SHA-256 do arquivo original</th></tr>');
+      for(const e of r.ev)H.push('<tr><td>'+escH(e.id)+'</td><td>'+escH(e.legenda||'')+(fotos.has(e.id)?'<br><b>FALHA: '+escH(fotos.get(e.id))+'</b>':'')+'</td><td>'+escH(e.nome)+'</td><td>'+tamTxt(e.tamanho)+'</td><td>'+escH(dataHora(e.criadoEm))+(e.tirada?'<br>Foto tirada em '+escH(e.tirada):'')+'</td><td class="h">'+escH(e.hash)+'</td></tr>');
+      H.push('</table>');
+      if(imagens){
+        H.push('<h2 class="pag" style="page-break-before:always">Anexo fotográfico</h2><p>Imagens reduzidas para este documento. O arquivo original fica preservado sem alteração, com o código SHA-256 da tabela acima.</p>');
+        for(const e of r.ev){
+          const v=vis.get(e.id)||{paginas:[]},cab='<b>'+escH(e.id)+'</b> '+escH(e.legenda||e.nome);
+          if(!v.paginas.length){H.push('<p>'+cab+'<br><i>'+(fotos.has(e.id)?'Conteúdo indisponível.':v.erro?'Não foi possível mostrar o arquivo: '+escH(v.erro):'Arquivo sem visualização ('+escH(e.nome)+'), disponível no original.')+'</i></p>');continue}
+          v.paginas.forEach((p,i)=>H.push(e.tipo==='application/pdf'?'<div class="pag"><p>'+cab+', página '+(i+1)+' de '+v.paginas.length+'</p><img src="'+escH(p)+'" alt=""></div>':'<div class="foto"><p>'+cab+(e.tipo.startsWith('video/')?' (quadro do vídeo)':'')+'</p><img src="'+escH(p)+'" alt=""></div>'));
+        }
       }
     }
     H.push('<p class="h">Conferir um arquivo: Get-FileHash -Algorithm SHA256 &lt;arquivo&gt; (comparar com o valor acima)</p>');
@@ -771,7 +778,7 @@ function makeApp(store,now=()=>Date.now()){
       if((a.horaExec&&!HORA.test(a.horaExec))||(a.duracao!==undefined&&!(Number.isInteger(a.duracao)&&a.duracao>0&&a.duracao<=1440))||(a.docsExtra!==undefined&&!(Array.isArray(a.docsExtra)&&a.docsExtra.every(x=>x&&typeof x.tipo==='string'&&typeof x.num==='string'))))falha('Campos inválidos na atividade '+a.id+'.');
       if(ids.has(a.id))falha('Atividade repetida no arquivo: '+a.id+'.');ids.add(a.id);
     }
-    for(const e of evidencias)if(!e||!/^V\d{6,}$/.test(e.id)||!isDia(e.diaRef)||!TIPOS.includes(e.tipo)||!/^[0-9a-f]{64}$/.test(e.hash))falha('Evidência inválida no arquivo ('+String(e&&e.id).slice(0,20)+').');
+    for(const e of evidencias)if(!e||!/^V\d{6,}$/.test(e.id)||!isDia(e.diaRef)||!TIPOS.includes(e.tipo)||(e.legenda!==undefined&&typeof e.legenda!=='string')||!/^[0-9a-f]{64}$/.test(e.hash))falha('Evidência inválida no arquivo ('+String(e&&e.id).slice(0,20)+').');
     for(const s of selos)if(!s||!isDia(s.day)||s.id!==s.day||!Array.isArray(s.items)||typeof s.seal!=='string')falha('Selo inválido no arquivo.');
     for(const p of pendencias)if(!p||typeof p.id!=='string'||typeof p.titulo!=='string'||(p.prazo&&!isDia(p.prazo))||(p.baixa&&!isDia(p.baixa))||!PSTAT.includes(p.status))falha('Pendência inválida no arquivo.');
     for(const e of auditoria)if(!e||typeof e.id!=='string'||!Number.isInteger(e.n)||typeof e.type!=='string'||typeof e.at!=='string'||typeof e.hash!=='string')falha('Evento de auditoria inválido no arquivo.');
@@ -794,7 +801,7 @@ function makeApp(store,now=()=>Date.now()){
     }
     const fotosP=(o.pendenciasFotos||[]).map(f=>({id:String(f.id),bytes:dec(f.base64,'Foto de pendência corrompida. Nada foi importado.')}));
     const cfgNova=configValida(o.config);
-    const ops=[...o.atividades.map(a=>['activities',a]),...o.evidencias.map(({base64,semConteudo:_s,...m})=>['evidences',{...m,gravada:false}]),
+    const ops=[...o.atividades.map(a=>['activities',a]),...o.evidencias.map(({base64,semConteudo:_s,grande:_g,...m})=>['evidences',{...m,gravada:false}]),
       ...o.selos.map(x=>['days',x]),...o.pendencias.map(x=>['pendings',x]),...extras.map(x=>['config',x]),...o.auditoria.map(x=>['audit',x])];
     if(o.origemPendencias)ops.push(['config',{...o.origemPendencias,id:'origem-pend'}]);
     // Confere tudo em memória antes de gravar qualquer coisa.
@@ -937,22 +944,54 @@ function makeApp(store,now=()=>Date.now()){
   // ---- Busca global e envio: Hoje
   // (ver V.busca na interface)
   // ---- Etapa 3: evidências e pasta
-  const MAXB=5*1024*1024,TIPOS=['image/jpeg','image/png','application/pdf'];
+  // O tipo vem da extensão: o Windows não informa o de .msg, e o navegador erra em alguns do Office.
+  const FORMATOS={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',webp:'image/webp',pdf:'application/pdf',
+    doc:'application/msword',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xls:'application/vnd.ms-excel',xlsx:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',csv:'text/csv',
+    msg:'application/vnd.ms-outlook',eml:'message/rfc822',mp4:'video/mp4',webm:'video/webm',mov:'video/quicktime'};
+  const TIPOS=[...new Set(Object.values(FORMATOS))];
+  const tipoDe=(nome,mime)=>{const x=/\.([a-z0-9]{1,8})$/i.exec(String(nome||''));return x?FORMATOS[x[1].toLowerCase()]||null:TIPOS.includes(mime)?mime:null};
+  const LEG=t=>{const l=String(t||'').trim().replace(/\s+/g,' ');if(!l)throw new Error('Escreva a legenda da evidência.');if(l.length>200)throw new Error('Legenda acima de 200 caracteres.');return l};
   const safe=n=>String(n).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9._-]+/g,'_').slice(-60)||'arquivo';
   const dp=k=>k.slice(0,4)+'/'+k.slice(5,7)+'/'+k,evPath=e=>dp(e.diaRef)+'/evidencias/'+e.id+'_'+safe(e.nome);
   const evDe=async id=>(await store.all('evidences')).filter(e=>e.atividade===id).sort(byTime);
   async function anexar(atId,f){
     const a=await store.get('activities',atId);if(!a)throw new Error('Atividade inexistente.');
     await checkOpen(a.diaRef);
-    if(!TIPOS.includes(f.tipo))throw new Error('Tipo de arquivo não aceito (use JPG, PNG ou PDF).');
+    const tipo=tipoDe(f.nome,f.tipo),legenda=LEG(f.legenda);
+    if(!tipo)throw new Error('Tipo de arquivo não aceito. Use foto, PDF, Word, Excel, CSV, e-mail (.msg, .eml) ou vídeo (MP4, WebM, MOV).');
     if(!f.bytes||!f.bytes.length)throw new Error('Arquivo vazio.');
-    if(f.bytes.length>MAXB)throw new Error('Arquivo acima de 5 MB.');
-    const e={id:await nextId('V'),atividade:atId,diaRef:a.diaRef,nome:String(f.nome||'arquivo'),tipo:f.tipo,tamanho:f.bytes.length,hash:await sha256(f.bytes),criadoEm:new Date(now()).toISOString(),bytes:f.bytes,gravada:false};
-    await store.put('evidenceBytes',{id:e.id,bytes:e.bytes});const{bytes:_b,...meta}=e;await store.put('evidences',meta);await log('evidencia.anexar',{id:e.id,atividade:atId,hash:e.hash});await mark(a.diaRef);return e;
+    const e={id:await nextId('V'),atividade:atId,diaRef:a.diaRef,nome:String(f.nome||'arquivo'),legenda,tipo,tamanho:f.bytes.length,hash:await sha256(f.bytes),criadoEm:new Date(now()).toISOString(),...(f.tirada?{tirada:String(f.tirada).slice(0,20)}:{}),bytes:f.bytes,gravada:false};
+    await store.put('evidenceBytes',{id:e.id,bytes:e.bytes});if(f.mini)await store.put('evidenceBytes',{id:'TH-'+e.id,bytes:f.mini});const{bytes:_b,...meta}=e;await store.put('evidences',meta);await log('evidencia.anexar',{id:e.id,atividade:atId,hash:e.hash});await mark(a.diaRef);return e;
   }
   async function removerEv(id){
     const e=await store.get('evidences',id);if(!e)throw new Error('Evidência inexistente.');
-    await checkOpen(e.diaRef);await store.del('evidences',id);await store.del('evidenceBytes',id);await log('evidencia.remover',{id});await mark(e.diaRef);
+    await checkOpen(e.diaRef);await store.del('evidences',id);await apagarConteudo([e]);await log('evidencia.remover',{id,hash:e.hash});await mark(e.diaRef);
+  }
+  async function editarLegenda(id,t){
+    const e=await store.get('evidences',id);if(!e)throw new Error('Evidência inexistente.');
+    await checkOpen(e.diaRef);const legenda=LEG(t);if(legenda===e.legenda)return e;
+    const n={...e,legenda};await store.put('evidences',n);await log('evidencia.legenda',{id});await mark(e.diaRef);return n;
+  }
+  // Miniaturas são derivadas do original: não entram no log, no backup nem no código do dia.
+  const miniatura=async id=>{const r=await store.get('evidenceBytes','TH-'+id);return r?r.bytes:null};
+  const guardarMiniatura=(id,bytes)=>store.put('evidenceBytes',{id:'TH-'+id,bytes});
+  const conteudo=async id=>{const r=await store.get('evidenceBytes',id);return r&&r.bytes||null};
+  // Apaga o conteúdo do app e agenda a remoção da cópia na pasta, que acontece na próxima gravação.
+  async function apagarConteudo(evid){
+    if(!evid.length)return;
+    for(const e of evid){await store.del('evidenceBytes',e.id);await store.del('evidenceBytes','TH-'+e.id)}
+    const f=(await store.get('config','apagar-pasta'))||{id:'apagar-pasta',caminhos:[]};
+    await store.put('config',{...f,caminhos:[...new Set([...f.caminhos,...evid.map(evPath)])]});
+  }
+  async function limparPasta(){
+    const f=await store.get('config','apagar-pasta');if(!f||!f.caminhos.length)return;
+    const vivos=new Set((await store.all('evidences')).map(evPath));
+    for(const c of f.caminhos){
+      if(vivos.has(c))continue;
+      try{const ps=c.split('/'),n=ps.pop();let d=dir;for(const x of ps)d=await d.getDirectoryHandle(x);await d.removeEntry(n)}catch(e){if(e.name!=='NotFoundError')throw e}
+    }
+    await store.del('config','apagar-pasta');
   }
   let dir=null;const st={pend:new Set(),ultima:null,erro:null};
   const fila=()=>store.put('config',{id:'fila',dias:[...st.pend].sort()});
@@ -1001,6 +1040,7 @@ function makeApp(store,now=()=>Date.now()){
   async function flush(){
     if(!dir)return false;
     try{
+      await limparPasta();
       for(const k of[...st.pend].sort()){await syncDay(k);st.pend.delete(k)}
       await wf(dir,'config.json',canon(await getConfig()));
       await wf(dir,'auditoria.log',(await audit()).map(canon).join('\n'));
@@ -1124,8 +1164,11 @@ function makeApp(store,now=()=>Date.now()){
   }
   async function exportarTudo(){
     const b64=u=>{let s='';for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s)};
+    // Um arquivo JSON não passa de ~500 MB no navegador. Do menor para o maior, o que não couber fica só na pasta.
+    let livre=250*1024*1024;const cabe=new Set();
+    for(const e of(await store.all('evidences')).sort((a,b)=>a.tamanho-b.tamanho))if(e.tamanho<=livre){cabe.add(e.id);livre-=e.tamanho}
     return{versao:1,versaoApp:VERSAO_APP,geradoEm:new Date(now()).toISOString(),config:await getConfig(),atividades:await store.all('activities'),
-      evidencias:await Promise.all((await store.all('evidences')).map(async e=>{const r=await store.get('evidenceBytes',e.id);return r&&r.bytes?{...e,base64:b64(r.bytes)}:{...e,base64:null,semConteudo:true}})),selos:await store.all('days'),pendencias:await store.all('pendings'),auditoria:await audit(),
+      evidencias:await Promise.all((await store.all('evidences')).map(async e=>{if(!cabe.has(e.id))return{...e,base64:null,semConteudo:true,grande:true};const r=await store.get('evidenceBytes',e.id);return r&&r.bytes?{...e,base64:b64(r.bytes)}:{...e,base64:null,semConteudo:true}})),selos:await store.all('days'),pendencias:await store.all('pendings'),auditoria:await audit(),
       pendenciasFotos:await Promise.all((await store.all('pendings')).flatMap(p=>(p.fotos||[]).map(f=>f.id)).map(async id=>{const r=await store.get('evidenceBytes',id);return r?{id,base64:b64(r.bytes)}:null})).then(a=>a.filter(Boolean)),
       ausencias:(await store.all('config')).filter(c=>String(c.id).startsWith('ausencia-')),
       envios:(await store.all('config')).filter(c=>String(c.id).startsWith('envio-')),
@@ -1134,7 +1177,7 @@ function makeApp(store,now=()=>Date.now()){
   }
   // Tudo que grava passa por uma fila única; as funções internas chamam umas às outras sem a fila, então não há impasse.
   const S=f=>(...a)=>travaOp(()=>f(...a));
-  const seguro=Object.fromEntries(Object.entries({setConfig,criar,editar,excluir,anexar,removerEv,iniciar,useDir,setDir,flush,restaurar,importarTudo,migrarEvidencias,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,importarPendencias,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,salvarRascunho,limparRascunho,copiarDiaAnterior,vincularPendencia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina}).map(([k,f])=>[k,S(f)]));
+  const seguro=Object.fromEntries(Object.entries({setConfig,criar,editar,excluir,anexar,removerEv,iniciar,useDir,setDir,flush,restaurar,importarTudo,migrarEvidencias,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,importarPendencias,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,salvarRascunho,limparRascunho,copiarDiaAnterior,vincularPendencia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,editarLegenda}).map(([k,f])=>[k,S(f)]));
   // ---- Sugestões: textos já usados, do mais frequente ao menos; locais e pessoas para completar
   async function vocabulario(){
     const m=new Map(),loc=new Map(),pes=new Map(),soma=(x,v)=>{if(v)x.set(v,(x.get(v)||0)+1)};
@@ -1203,7 +1246,7 @@ function makeApp(store,now=()=>Date.now()){
     const s=await lerSituacoes(),l=s.comRegistro.map(s.de);
     return{abertos:l.filter(x=>x.atraso).map(x=>x.dia),naoEnviados:l.filter(x=>x.sit==='fechado'&&x.n&&x.dia<s.hoje).map(x=>x.dia)};
   }
-  return{store,log,audit,getConfig,setConfig,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
+  return{store,log,audit,getConfig,setConfig,FORMATOS,tipoDe,tamTxt,miniatura,guardarMiniatura,conteudo,editarLegenda,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
     anexar,removerEv,evDe,iniciar,useDir,setDir,flush,status,verificarPasta,restaurar,exportarTudo,importarTudo,vazio,painel,painelHtml,migrarEvidencias,diagnosticarPasta,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,ultimoBackup,buscarTudo,envioDoDia,importarPendencias,pendencias,pendenciasTodas,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,registroDoDia,emailDoDia,dossie,diasAbertos,itensDoDia,ultimoSelado,atividadesDiaAnterior,verificarSelos,buscar,indicadores,exportarCsv,relatorioHtml,auditoria,getRascunho,salvarRascunho,limparRascunho,resumoSelo,copiarDiaAnterior,documentosAbertos,vincularPendencia,...seguro};
 }
 return{sha256,canon,dayKey,weekday,brDate,sealOf,verifyChain,auditEntry,verifyAudit,memStore,idbStore,makeApp,DEF,VERSAO_APP};

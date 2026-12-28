@@ -50,7 +50,7 @@ async function imprimir(nome,gerar){
   let w=null;try{w=window.open('','_blank')}catch(e){}
   try{
     if(w)w.document.write('<p style="font:14px Arial">Gerando documento…</p>');
-    const html=await gerar();
+    const html=await gerar(t=>{if(w&&w.document.body)w.document.body.innerHTML='<p style="font:14px Arial">Gerando documento… '+esc(t)+'</p>'});
     if(!w){await baixarArquivo(nome+'.html',html,'text/html');avisar('O navegador não abriu a janela de impressão. O documento foi baixado em HTML: abra e use Imprimir > Salvar como PDF.');return}
     w.document.open();w.document.write(html);w.document.close();
     await Promise.all([...w.document.images].map(i=>i.decode().catch(()=>{})));
@@ -97,17 +97,192 @@ async function confirmarSelagem(k){
   if(!sim)return false;
   await app.selar(k);avisar('Dia '+RT.brDate(k)+' fechado.');return true;
 }
-async function prep(f){
-  const raw=async()=>({nome:f.name,tipo:f.type,bytes:new Uint8Array(await f.arrayBuffer())});
-  if(f.type==='application/pdf')return raw();
-  try{
-    const bm=await createImageBitmap(f),s=Math.min(1,1600/Math.max(bm.width,bm.height)),c=document.createElement('canvas');
-    c.width=Math.round(bm.width*s);c.height=Math.round(bm.height*s);
-    const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(bm,0,0,c.width,c.height);
-    const b=await new Promise(r=>c.toBlob(r,'image/jpeg',.82));
-    return{nome:f.name.replace(/\.\w+$/,'')+'.jpg',tipo:'image/jpeg',bytes:new Uint8Array(await b.arrayBuffer())};
-  }catch(e){return raw()}
+// ---- Evidências: preparo, legenda, miniaturas, visualização
+const ACEITA=Object.keys(app.FORMATOS).map(x=>'.'+x).join(',');
+const ehImg=t=>t.startsWith('image/'),ehVid=t=>t.startsWith('video/'),PDFT='application/pdf';
+const sigla=n=>((/\.([a-z0-9]+)$/i.exec(n)||[])[1]||'arq').toUpperCase().slice(0,4);
+// PDF.js só é carregado no primeiro PDF. No arquivo único ele vem embutido; no site, em js/vendor.
+let pdfP=null;
+function leitorPdf(){
+  return pdfP||(pdfP=(async()=>{
+    const emb=['pdfjs-worker','pdfjs-lib'].map(i=>document.getElementById(i));
+    if(!emb[1]){
+      const L=await import('./vendor/pdf.min.mjs');
+      L.GlobalWorkerOptions.workerSrc=new URL('js/vendor/pdf.worker.min.mjs',document.baseURI).href;return L;
+    }
+    for(const e of emb)await new Promise((res,rej)=>{
+      const s=document.createElement('script');s.type='module';s.textContent=e.textContent+'\n;globalThis.dispatchEvent(new globalThis.Event("'+e.id+'"));';
+      const t=setTimeout(()=>rej(new Error('O leitor de PDF não abriu.')),20000);
+      addEventListener(e.id,()=>{clearTimeout(t);res()},{once:true});document.head.appendChild(s);
+    });
+    return globalThis.pdfjsLib;
+  })().catch(e=>{pdfP=null;throw e}));
 }
+async function abrirPdf(bytes){
+  const L=await leitorPdf();
+  try{return await L.getDocument({data:bytes.slice(),isEvalSupported:false,useSystemFonts:true,verbosity:0}).promise}
+  catch(e){throw new Error(e&&e.name==='PasswordException'?'PDF protegido por senha':'PDF ilegível')}
+}
+async function telaPdf(doc,n,larg){
+  const p=await doc.getPage(n),v1=p.getViewport({scale:1}),v=p.getViewport({scale:Math.min(4,larg/v1.width,larg*1.6/v1.height)}),c=document.createElement('canvas');
+  c.width=Math.ceil(v.width);c.height=Math.ceil(v.height);
+  await p.render({canvasContext:c.getContext('2d',{alpha:false}),viewport:v,background:'#fff'}).promise;p.cleanup();return c;
+}
+function reduzir(fonte,w,h,max){
+  const s=Math.min(1,max/Math.max(w,h)),c=document.createElement('canvas');c.width=Math.max(1,Math.round(w*s));c.height=Math.max(1,Math.round(h*s));
+  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(fonte,0,0,c.width,c.height);return c;
+}
+const emBytes=async c=>new Uint8Array(await(await new Promise(r=>c.toBlob(r,'image/jpeg',.8))).arrayBuffer());
+async function quadroVideo(blob){
+  const v=document.createElement('video'),u=URL.createObjectURL(blob);v.muted=true;v.playsInline=true;v.preload='auto';
+  try{
+    await new Promise((res,rej)=>{
+      const t=setTimeout(()=>rej(new Error('vídeo sem visualização neste navegador')),8000),fim=f=>x=>{clearTimeout(t);f(x)};
+      v.onerror=fim(()=>rej(new Error('vídeo sem visualização neste navegador')));
+      v.onloadeddata=()=>{v.onseeked=fim(res);v.currentTime=Math.min(1,(v.duration||0)/2)||.01};v.src=u;
+    });
+    return reduzir(v,v.videoWidth,v.videoHeight,1280);
+  }finally{v.removeAttribute('src');v.load();URL.revokeObjectURL(u)}
+}
+// Primeira imagem de um arquivo, em canvas; null quando o tipo não tem visualização (Word, Excel, e-mail).
+async function primeiraImagem(tipo,bytes,max){
+  if(ehImg(tipo)){const b=await createImageBitmap(new Blob([bytes],{type:tipo}));const c=reduzir(b,b.width,b.height,max);b.close();return c}
+  if(tipo===PDFT){const d=await abrirPdf(bytes);try{return await telaPdf(d,1,max)}finally{d.destroy()}}
+  if(ehVid(tipo)){const c=await quadroVideo(new Blob([bytes],{type:tipo}));return reduzir(c,c.width,c.height,max)}
+  return null;
+}
+// Data gravada pela câmera (EXIF DateTimeOriginal), lida do arquivo original.
+function dataFoto(b){
+  try{
+    if(b[0]!==255||b[1]!==216)return null;const d=new DataView(b.buffer,b.byteOffset,Math.min(b.length,262144));let i=2;
+    while(i<d.byteLength-12){
+      const m=d.getUint16(i),t=d.getUint16(i+2);if((m&0xff00)!==0xff00||m===0xffda)return null;
+      if(m===0xffe1&&d.getUint32(i+4)===0x45786966){
+        const o=i+10,le=d.getUint16(o)===0x4949,u16=p=>d.getUint16(p,le),u32=p=>d.getUint32(p,le);
+        const acha=(ifd,tag)=>{for(let k=0,n=u16(ifd);k<n;k++){const e=ifd+2+k*12;if(u16(e)===tag)return u32(e+8)}return null};
+        const ex=acha(o+u32(o+4),0x8769);if(!ex)return null;const p=acha(o+ex,0x9003);if(!p)return null;
+        const r=/^(\d{4}):(\d\d):(\d\d) (\d\d:\d\d)/.exec(String.fromCharCode(...b.subarray(o+p,o+p+19)));
+        return r&&r[1]!=='0000'?r[3]+'/'+r[2]+'/'+r[1]+' '+r[4]:null;
+      }
+      i+=2+t;
+    }
+  }catch(e){}
+  return null;
+}
+async function prep(f){
+  const tipo=app.tipoDe(f.name,f.type);
+  if(!tipo)throw new Error('tipo não aceito');
+  if(!f.size)throw new Error('arquivo vazio');
+  const bytes=new Uint8Array(await f.arrayBuffer());let mini=null;
+  try{const c=await primeiraImagem(tipo,bytes,320);if(c)mini=await emBytes(c)}catch(e){}
+  return{nome:f.name,tipo,bytes,mini,tirada:ehImg(tipo)?dataFoto(bytes):null,url:mini?URL.createObjectURL(new Blob([mini],{type:'image/jpeg'})):null};
+}
+const quadro=(url,nome)=>url?'<img src="'+url+'" alt="">':'<span class="tipo">'+esc(sigla(nome))+'</span>';
+// Uma legenda por arquivo, obrigatória; com vários, dá para repetir a mesma.
+function pedirLegendas(l){
+  return new Promise(res=>{
+    const d=document.createElement('dialog');d.className='dlg';d.setAttribute('aria-labelledby','leg-t');let r=null;
+    d.innerHTML='<form><h3 id="leg-t">'+(l.length>1?'Legenda das '+l.length+' evidências':'Legenda da evidência')+'</h3><p class="mut">Diga o que o arquivo mostra. A legenda sai no dossiê.</p>'
+      +(l.length>1?'<label for="leg-todas">Mesma legenda para todas</label><input id="leg-todas" maxlength="200" placeholder="Opcional">':'')
+      +'<div class="legs">'+l.map((f,i)=>'<div class="leg-i">'+quadro(f.url,f.nome)+'<div><label for="leg'+i+'">'+esc(f.nome)+' <span class="mut nao">'+app.tamTxt(f.bytes.length)+'</span></label><input id="leg'+i+'" maxlength="200" required value="'+esc(f.legenda||'')+'"></div></div>').join('')
+      +'</div><div class="row"><button type="button" class="sec">Cancelar</button><button type="submit">Anexar</button></div></form>';
+    if(l.length>1)d.querySelector('#leg-todas').oninput=e=>l.forEach((_,i)=>{d.querySelector('#leg'+i).value=e.target.value});
+    d.querySelector('.sec').onclick=()=>d.close();
+    d.querySelector('form').onsubmit=e=>{e.preventDefault();const v=l.map((_,i)=>d.querySelector('#leg'+i).value.trim()),q=v.findIndex(x=>!x);if(q>=0){d.querySelector('#leg'+q).focus();return}r=v;d.close()};
+    d.onclose=()=>{d.remove();res(r)};document.body.appendChild(d);d.showModal();d.querySelector('input').focus();
+  });
+}
+// Arquivos escolhidos antes de registrar: esperam aqui e entram junto com a atividade.
+let filaAnexos=[];
+const soltarFila=()=>{filaAnexos.forEach(f=>f.url&&URL.revokeObjectURL(f.url));filaAnexos=[]};
+addEventListener('beforeunload',e=>{if(filaAnexos.length){e.preventDefault();e.returnValue=''}});
+async function anexarEm(at,l){
+  let ok=0;const falhas=[];
+  for(const f of l){try{await app.anexar(at,f);ok++}catch(e){falhas.push(f.nome+': '+e.message)}}
+  if(falhas.length)avisar((ok?ok+' anexada(s). ':'')+'Falhas:\n'+falhas.join('\n'),true);else avisar(ok===1?'Evidência anexada.':ok+' evidências anexadas.');
+}
+async function receber(arquivos,at){
+  const fs=[...arquivos];if(!fs.length)return;
+  const total=fs.reduce((s,f)=>s+f.size,0);
+  if(total>50*1048576){
+    let q='';try{const e=await navigator.storage.estimate();if(e.quota)q='\nEspaço livre estimado neste navegador: '+app.tamTxt(Math.max(0,e.quota-e.usage))+'.'}catch(e){}
+    if(!await perguntar({titulo:'Arquivos grandes',texto:'São '+app.tamTxt(total)+' ao todo.'+q+'\nArquivos deste tamanho deixam o backup em JSON incompleto; o conteúdo fica garantido só na pasta de backup.',ok:'Anexar assim mesmo'}))return;
+  }
+  if(fs.length>1||total>3*1048576)avisar('Preparando '+fs.length+' arquivo(s)…');
+  const l=[],falhas=[];
+  for(const f of fs){try{l.push(await prep(f))}catch(e){falhas.push(f.name+': '+e.message)}}
+  if(falhas.length)avisar('Não aceitos:\n'+falhas.join('\n'),true);
+  if(!l.length)return;
+  const leg=await pedirLegendas(l);if(!leg){l.forEach(f=>f.url&&URL.revokeObjectURL(f.url));return}
+  l.forEach((f,i)=>{f.legenda=leg[i]});
+  if(at){await anexarEm(at,l);l.forEach(f=>f.url&&URL.revokeObjectURL(f.url));await re('hoje')}
+  else{filaAnexos.push(...l);pintarFila()}
+}
+function pintarFila(){
+  const c=$('#fila');if(!c)return;
+  c.innerHTML=filaAnexos.map((f,i)=>'<div class="leg-i">'+quadro(f.url,f.nome)+'<div>'+esc(f.legenda)+'<br><span class="mut">'+esc(f.nome)+', '+app.tamTxt(f.bytes.length)+'</span></div><button type="button" class="b sec" data-fq="'+i+'">Tirar</button></div>').join('')+(filaAnexos.length?'<p class="mut">Entram junto quando você registrar.</p>':'');
+  c.querySelectorAll('[data-fq]').forEach(b=>b.onclick=()=>{const[f]=filaAnexos.splice(+b.dataset.fq,1);if(f.url)URL.revokeObjectURL(f.url);pintarFila()});
+}
+const minis=new Map();
+async function miniUrl(e){
+  if(minis.has(e.id))return minis.get(e.id);
+  let b=await app.miniatura(e.id);
+  if(!b&&(ehImg(e.tipo)||ehVid(e.tipo)||e.tipo===PDFT)){const o=await app.conteudo(e.id);if(o)try{const c=await primeiraImagem(e.tipo,o,320);if(c){b=await emBytes(c);await app.guardarMiniatura(e.id,b)}}catch(x){}}
+  const u=b?URL.createObjectURL(new Blob([b],{type:'image/jpeg'})):null;minis.set(e.id,u);return u;
+}
+async function pintarMinis(evs){for(const e of evs){const u=await miniUrl(e);if(u)main.querySelectorAll('[data-th="'+e.id+'"]').forEach(x=>{x.innerHTML='<img src="'+u+'" alt="">'})}}
+function verEvidencia(lista,i,aberto){
+  const d=document.createElement('dialog');d.className='dlg ver';d.setAttribute('aria-labelledby','ver-t');let vez=0,url=null;
+  const solta=()=>{if(url){URL.revokeObjectURL(url);url=null}};
+  async function mostra(){
+    const e=lista[i],minha=++vez;solta();
+    d.innerHTML='<div class="ver-c"><div class="ver-t"><div><h3 id="ver-t">'+esc(e.legenda||e.nome)+'</h3><p class="mut">'+esc(e.nome)+', '+app.tamTxt(e.tamanho)+(e.tirada?', foto tirada em '+esc(e.tirada):'')+(lista.length>1?' ('+(i+1)+' de '+lista.length+')':'')+'</p></div><button type="button" class="redondo" id="vF" aria-label="Fechar">×</button></div><div class="ver-m" tabindex="0"><p class="mut">Abrindo…</p></div><div class="row">'+(lista.length>1?'<button type="button" class="sec" id="vA">Anterior</button><button type="button" class="sec" id="vP">Próxima</button>':'')+(aberto?'<button type="button" class="sec" id="vL">'+(e.legenda?'Mudar legenda':'Pôr legenda')+'</button>':'')+'<button type="button" id="vB">Baixar original</button></div></div>';
+    const m=d.querySelector('.ver-m'),anda=n=>()=>{i=(i+n+lista.length)%lista.length;mostra()};
+    d.querySelector('#vF').onclick=()=>d.close();if(lista.length>1){d.querySelector('#vA').onclick=anda(-1);d.querySelector('#vP').onclick=anda(1)}
+    acao(d.querySelector('#vB'),async()=>{const b=await app.conteudo(e.id);if(!b)throw new Error('O conteúdo não está neste aparelho. Procure na pasta de backup.');await baixarArquivo(e.nome,b,e.tipo)});
+    acao(d.querySelector('#vL'),async()=>{const r=await perguntar({titulo:'Legenda da evidência',ok:'Salvar',campos:[{id:'l',rotulo:'O que o arquivo mostra',valor:e.legenda||'',obrigatorio:true}]});if(!r)return;lista[i]=await app.editarLegenda(e.id,r.l);mostra();re('hoje')});
+    const b=await app.conteudo(e.id);if(minha!==vez)return;
+    if(!b){m.innerHTML='<p class="bad">O conteúdo não está neste aparelho. Procure na pasta de backup.</p>';return}
+    if(ehImg(e.tipo)||ehVid(e.tipo)){url=URL.createObjectURL(new Blob([b],{type:e.tipo}));m.innerHTML=ehImg(e.tipo)?'<img alt="" src="'+url+'">':'<video controls playsinline src="'+url+'"></video>';return}
+    if(e.tipo!==PDFT){m.innerHTML='<div class="sem-visao">'+quadro(null,e.nome)+'<p>Este tipo não tem visualização aqui. Baixe para abrir no programa dele.</p></div>';return}
+    try{
+      const doc=await abrirPdf(b);m.innerHTML='';
+      for(let n=1;n<=doc.numPages&&minha===vez&&d.open;n++){const c=await telaPdf(doc,n,1100);c.setAttribute('role','img');c.setAttribute('aria-label','Página '+n+' de '+doc.numPages);if(minha===vez)m.appendChild(c)}
+      doc.destroy();
+    }catch(x){if(minha===vez)m.innerHTML='<p class="bad">'+esc(x.message)+'. Baixe o original para abrir.</p>'}
+  }
+  d.onkeydown=e=>{if(lista.length>1&&!/^(INPUT|VIDEO)$/.test(e.target.tagName)&&(e.key==='ArrowLeft'||e.key==='ArrowRight')){i=(i+(e.key==='ArrowLeft'?-1:1)+lista.length)%lista.length;mostra()}};
+  d.onclose=()=>{vez++;solta();d.remove()};d.onclick=e=>{if(e.target===d)d.close()};
+  document.body.appendChild(d);d.showModal();mostra();
+}
+// Imagens do dossiê: foto reduzida, uma imagem por página de PDF, um quadro por vídeo.
+async function imagensDossie(e,bytes,av){
+  const jpg=(c,q=.8)=>c.toDataURL('image/jpeg',q),mini=c=>jpg(reduzir(c,c.width,c.height,240));
+  if(e.tipo===PDFT){
+    const doc=await abrirPdf(bytes),p=[];let m=null;
+    try{for(let n=1;n<=doc.numPages;n++){av(e.nome+', página '+n+' de '+doc.numPages);const c=await telaPdf(doc,n,1240);if(!m)m=mini(c);p.push(jpg(c,.78))}}finally{doc.destroy()}
+    return{mini:m,paginas:p};
+  }
+  av(e.nome);const c=await primeiraImagem(e.tipo,bytes,1600);
+  return c?{mini:mini(c),paginas:[jpg(c)]}:{mini:null,paginas:[]};
+}
+// Arrastar e colar valem na tela Hoje inteira; soltar sobre uma atividade anexa nela.
+const temArq=e=>e.dataTransfer&&[...e.dataTransfer.types].includes('Files');
+const alvoSolta=e=>{const x=e.target.closest&&e.target.closest('.ev[data-at]');return x||$('#cx-form')};
+const limpaAlvo=()=>document.querySelectorAll('.solta').forEach(x=>x.classList.remove('solta'));
+document.addEventListener('dragover',e=>{if(!temArq(e))return;e.preventDefault();limpaAlvo();const a=atual==='hoje'&&alvoSolta(e);e.dataTransfer.dropEffect=a?'copy':'none';if(a)a.classList.add('solta')});
+document.addEventListener('dragleave',e=>{if(!e.relatedTarget)limpaAlvo()});
+document.addEventListener('drop',e=>{
+  if(!temArq(e))return;e.preventDefault();limpaAlvo();const a=atual==='hoje'&&alvoSolta(e);
+  if(!a){avisar(atual==='hoje'?'Este dia está fechado: não recebe evidências.':'Abra Hoje para anexar arquivos.',true);return}
+  receber(e.dataTransfer.files,a.dataset.at||(edit||null)).catch(x=>avisar(x.message,true));
+});
+document.addEventListener('paste',e=>{
+  const f=e.clipboardData&&[...e.clipboardData.files];if(!f||!f.length||atual!=='hoje'||document.querySelector('dialog[open]')||!$('#cx-form'))return;
+  if([...e.clipboardData.types].includes('text/plain')&&e.target.closest&&e.target.closest('input,textarea'))return;
+  e.preventDefault();const h=new Date(),p=n=>String(n).padStart(2,'0'),nome='captura-'+RT.dayKey(+h)+'-'+p(h.getHours())+p(h.getMinutes())+p(h.getSeconds())+'.png';
+  receber(f.map(x=>x.name==='image.png'?new File([x],nome,{type:x.type}):x),edit||null).catch(x=>avisar(x.message,true));
+});
 const DOW=['dom','seg','ter','qua','qui','sex','sáb'],MES=['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
 const somaDias=(k,n)=>new Date(Date.parse(k+'T12:00:00Z')+n*864e5).toISOString().slice(0,10);
 const diaSem=k=>new Date(k+'T12:00:00Z').getUTCDay();
@@ -205,6 +380,7 @@ V.hoje=async m=>{
   if(precisaAutorizar)al('wa','A pasta de backup precisa ser autorizada neste computador.','<button class="b" id="bauth">Autorizar pasta</button>');
   else if(!s.pasta&&window.showDirectoryPicker)al('','A pasta de backup ainda não foi escolhida neste aparelho.','<button class="b sec" data-ir="int">Escolher pasta</button>');
   else if(s.pasta&&(s.pendentes.length||s.erro))al('wa','Cópia na pasta atrasada em '+s.pendentes.length+' dia(s).','<button class="b sec" data-ir="int">Ver backup</button>');
+  try{const q=await navigator.storage.estimate();if(q.quota&&q.usage/q.quota>.8)al('bad','O espaço deste navegador está '+Math.round(q.usage/q.quota*100)+'% cheio. Confira se a pasta de backup está em dia.','<button class="b sec" data-ir="int">Ver backup</button>')}catch(e){}
   if(diasB===null||diasB>7)al('',(diasB===null?'Nenhum arquivo de backup foi gerado ainda.':'O último arquivo de backup tem '+Math.floor(diasB)+' dias.'),'<button class="b sec" data-ir="int">Fazer backup</button>');
   const ind=(n,t,ir,mau)=>`<button type="button" data-ir="${ir}"${mau&&n?' class="alerta"':''}><b>${n}</b><span>${t}</span></button>`;
   const[,mm,dd]=dia.split('-');
@@ -214,22 +390,24 @@ V.hoje=async m=>{
   <div class="semana"><button class="redondo" id="sAnt" aria-label="7 dias antes">${ic('esq')}</button><div class="dias">${sem.map(x=>cartaoDia(x,hoje,true)).join('')}</div><button class="redondo" id="sProx" aria-label="7 dias depois"${semFim>=hoje?' disabled':''}>${ic('dir')}</button></div>
   ${AL.length?'<ul class="alertas">'+AL.join('')+'</ul>':''}${copiaSel?painelCopia(copiaSel):''}
   <div class="colunas-hoje"><div>
-  ${comForm?`<section class="card"><label for="tx" class="tit">${edit?(sealed?'Retificar atividade':'Editar atividade'):dia===hoje?'O que você fez?':'Atividade de '+RT.brDate(dia)}</label><div class="escreve"><textarea id="tx" rows="3" autocomplete="off" aria-controls="sug">${esc(v.texto)}</textarea><div id="sug" hidden></div></div>
+  ${comForm?`<section class="card" id="cx-form"><label for="tx" class="tit">${edit?(sealed?'Retificar atividade':'Editar atividade'):dia===hoje?'O que você fez?':'Atividade de '+RT.brDate(dia)}</label><div class="escreve"><textarea id="tx" rows="3" autocomplete="off" aria-controls="sug">${esc(v.texto)}</textarea><div id="sug" hidden></div></div>
   <div class="campos"><div><label for="ct">Categoria</label>${sel('ct',cfg.categorias,v.categoria,'Categoria')}</div><div><label for="st">Situação</label>${sel('st',app.STATUS,v.status,'Situação')}</div><div><label for="hx">Hora em que fez</label><input type="time" id="hx" value="${esc(v.horaExec||'')}"></div><div><label for="du">Duração</label><input id="du" placeholder="45 ou 1h30" value="${esc(dDur)}" autocomplete="off"></div></div>
   <div class="docs-l"><div><label for="dt">Documento</label>${sel('dt',cfg.tiposDoc,v.docTipo,'Tipo de documento')}</div><div><label for="dn">Número</label><input id="dn" value="${esc(v.docNum)}" autocomplete="off"></div><button type="button" class="b sec" id="dmais">Mais um documento</button></div><div id="dchips" class="chips"></div>
   <details class="det"${comDet?' open':''}><summary class="leve">Local, pessoas, prioridade e observação interna</summary><div class="campos tres"><div><label for="lo">Local ou setor</label><input id="lo" list="l-lo" maxlength="80" value="${esc(v.local||'')}"></div><div><label for="pe">Pessoas envolvidas</label><input id="pe" list="l-pe" maxlength="200" value="${esc(v.pessoas||'')}"></div><div><label for="pr">Prioridade</label>${sel('pr',app.PRIOR,v.prioridade||'Normal','Prioridade')}</div></div>
   <label for="ob">Observação interna <span class="mut nao">só para você, nunca vai no e-mail nem no dossiê</span></label><textarea id="ob" rows="2">${esc(v.obs||'')}</textarea><datalist id="l-lo">${voc.locais.map(x=>`<option value="${esc(x)}">`).join('')}</datalist><datalist id="l-pe">${voc.pessoas.map(x=>`<option value="${esc(x)}">`).join('')}</datalist></details>
+  <div class="anexar"><b>Evidências</b><button type="button" class="b sec" id="aq">Escolher arquivo</button><button type="button" class="b sec toque" id="cam">Câmera</button><span class="mut so-teclado">ou arraste para cá, ou cole com Ctrl+V</span></div><div id="fila"></div><input type="file" id="fq" aria-label="Arquivos de evidência" accept="${ACEITA}" multiple hidden><input type="file" id="fcam" aria-label="Foto da câmera" accept="image/*" capture="environment" hidden>
   <div class="row"><button id="bg" class="pri">${edit?(sealed?'Registrar retificação':'Salvar alteração'):(dia===hoje?'Registrar':'Registrar em '+RT.brDate(dia)+' (retroativo)')}</button>${edit?'<button id="bc" class="sec">Cancelar</button>':''}${ditadoLigado()?'<button type="button" class="sec" id="mic" aria-pressed="false">Ditar</button>':''}<button type="button" class="sec" id="cop">Copiar para revisar no Copilot</button><span id="rs" class="mut"><span class="so-teclado">Ctrl+Enter registra</span></span></div>
   ${edit||!cfg.atalhos.length?'':'<div class="atalhos" aria-label="Atalhos">'+cfg.atalhos.map(t=>`<button data-t="${t.id}">${esc(t.texto.replace(/\.$/,''))}</button>`).join('')+'</div>'}${edit?'':maisUsadas()}</section>`:'<p class="card mut">Este dia está fechado. Para corrigir uma atividade, use Retificar.</p>'}<p id="hm" class="bad" role="alert"></p>
   ${rot.length?`<section class="card"><h3 class="tit">${dia===hoje?'Rotinas de hoje':'Rotinas deste dia'}</h3><p class="mut">Só entram no registro quando você confirma.</p>${rot.map(r=>`<div class="rot"><span>${esc(r.texto)}<br><span class="mut">${esc(r.categoria)}</span></span><span class="acoes"><button data-rs="${esc(r.id)}">Fiz</button><button data-rn="${esc(r.id)}">Hoje não</button></span></div>`).join('')}</section>`:''}
   <section class="card"><h3 class="tit">${lst.length?lst.length+(lst.length===1?' atividade':' atividades'):'Nenhuma atividade ainda'}</h3>
-  <div class="linha-tempo">${lst.map(a=>`<article class="ev"><div class="hora h">${app.horaDe(a)||'—'}</div><div class="no${ST[a.status]||''}"></div><div><div class="txt pre">${esc(a.texto)}</div><div class="meta">${esc(a.categoria)}, ${esc(a.status.toLowerCase())}${app.docsTxt(a).length?`, <b>${esc(app.docsTxt(a).join(', '))}</b>`:''}${a.horaExec&&a.duracao?`, ${esc(app.periodo(a))}`:''}</div>${app.complemento(a)?`<div class="meta">${esc(app.complemento(a))}</div>`:''}${a.obs?`<div class="obs pre"><b>Observação interna:</b> ${esc(a.obs)}</div>`:''}${a.retroativo?`<div class="wa meta">Registrada depois, em ${esc(dh(a.criadoEm).slice(0,10))}</div>`:a.horaExec&&a.horaExec!==hm(a.criadoEm)?`<div class="meta">Registrada às ${hm(a.criadoEm)}</div>`:''}${retBy[a.id]?'<div class="wa meta">Retificada</div>':''}${a.retificaId?'<div class="meta">Retificação de registro fechado</div>':''}${evm[a.id].length?'<ul class="anexos">'+evm[a.id].map(e=>`<li>${esc(e.nome)}${sealed?'':` <a href="#" data-r="${e.id}" aria-label="Remover ${esc(e.nome)}">remover</a>`}</li>`).join('')+'</ul>':''}<div class="acoes">${sealed?`<button data-e="${a.id}">Retificar</button>`:`<button data-e="${a.id}">Editar</button><button data-a="${a.id}">Anexar</button>${a.rotinaId?'':`<button data-rt="${a.id}">Repetir</button>`}<button data-x="${a.id}">Excluir</button>`}</div></div></article>`).join('')||`<p class="mut">${sealed?'Nada foi registrado neste dia.':'Escreva acima ou use um atalho. Ela aparece aqui e no pátio.'}</p>`}</div>
-  ${lst.length&&!sealed?'<details id="lote"><summary class="leve">Anexar várias fotos ou PDFs de uma vez</summary><div class="row"><select id="lotAt" aria-label="Atividade que recebe os arquivos" style="flex:1 1 200px">'+lst.map(a=>'<option value="'+a.id+'">'+esc(a.texto.slice(0,60))+'</option>').join('')+'</select><input type="file" id="lotF" aria-label="Arquivos" accept="image/jpeg,image/png,application/pdf" multiple style="width:auto;flex:1 1 200px"><button id="lotB">Anexar</button></div></details>':''}</section></div>
+  <div class="linha-tempo">${lst.map(a=>`<article class="ev"${sealed?'':` data-at="${a.id}"`}><div class="hora h">${app.horaDe(a)||'—'}</div><div class="no${ST[a.status]||''}"></div><div><div class="txt pre">${esc(a.texto)}</div><div class="meta">${esc(a.categoria)}, ${esc(a.status.toLowerCase())}${app.docsTxt(a).length?`, <b>${esc(app.docsTxt(a).join(', '))}</b>`:''}${a.horaExec&&a.duracao?`, ${esc(app.periodo(a))}`:''}</div>${app.complemento(a)?`<div class="meta">${esc(app.complemento(a))}</div>`:''}${a.obs?`<div class="obs pre"><b>Observação interna:</b> ${esc(a.obs)}</div>`:''}${a.retroativo?`<div class="wa meta">Registrada depois, em ${esc(dh(a.criadoEm).slice(0,10))}</div>`:a.horaExec&&a.horaExec!==hm(a.criadoEm)?`<div class="meta">Registrada às ${hm(a.criadoEm)}</div>`:''}${retBy[a.id]?'<div class="wa meta">Retificada</div>':''}${a.retificaId?'<div class="meta">Retificação de registro fechado</div>':''}${evm[a.id].length?'<div class="evis">'+evm[a.id].map(e=>`<figure class="evi"><button type="button" class="mini-b" data-ve="${e.id}" aria-label="Ver ${esc(e.legenda||e.nome)}"><span data-th="${e.id}"><span class="tipo">${esc(sigla(e.nome))}</span></span></button><figcaption>${esc(e.legenda||e.nome)}${sealed?'':` <a href="#" data-r="${e.id}" aria-label="Remover ${esc(e.legenda||e.nome)}">remover</a>`}</figcaption></figure>`).join('')+'</div>':''}<div class="acoes">${sealed?`<button data-e="${a.id}">Retificar</button>`:`<button data-e="${a.id}">Editar</button><button data-a="${a.id}">Anexar</button>${a.rotinaId?'':`<button data-rt="${a.id}">Repetir</button>`}<button data-x="${a.id}">Excluir</button>`}</div></div></article>`).join('')||`<p class="mut">${sealed?'Nada foi registrado neste dia.':'Escreva acima ou use um atalho. Ela aparece aqui e no pátio.'}</p>`}</div>
+</section></div>
   <aside class="lado"><div class="ind">${ind(lst.length,(lst.length===1?'atividade ':'atividades ')+(dia===hoje?'hoje':'no dia'),'painel')}${ind(venc.length,venc.length===1?'pendência vencida':'pendências vencidas','pend',true)}${ind(docsAb.length,docsAb.length===1?'documento em aberto':'documentos em aberto','docs')}${ind(nAtr,nAtr===1?'dia sem fechar ou enviar':'dias sem fechar ou enviar','cal',true)}</div>
   <section class="card"><h3 class="tit">Documentos em aberto</h3>${docsAb.slice(0,6).map(x=>`<div class="doc-l"><b>${esc(x.doc)}</b>${x.ultimaData?` <span class="mut">desde ${RT.brDate(x.ultimaData).slice(0,5)}</span>`:''}<div class="mut">${x.ultimoTexto?esc(x.ultimoTexto.slice(0,110)):x.pendencias+' pendência(s)'}</div></div>`).join('')||'<p class="mut">Nenhum RO, DC ou requisição em acompanhamento.</p>'}</section>
   <section class="card"><h3 class="tit">Próximas pendências</h3>${pend.slice(0,5).map(p=>`<div class="doc-l">${esc(p.titulo)}<div class="${p.prazo&&p.prazo<hoje?'bad':'mut'}">${p.prazo?(p.prazo<hoje?'Venceu em ':'Prazo ')+RT.brDate(p.prazo).slice(0,5):'Sem prazo'}</div></div>`).join('')||'<p class="mut">Nada em aberto.</p>'}</section>
   <section class="card"><label for="dd" class="tit">Ir para outra data</label><input type="date" id="dd" value="${dia}" max="${hoje}"></section></aside></div>
-  <input type="file" id="fi" aria-label="Evidências" accept="image/jpeg,image/png,application/pdf" multiple hidden>`;
+  <input type="file" id="fi" aria-label="Evidências" accept="${ACEITA}" multiple hidden>`;
+  pintarMinis(lst.flatMap(a=>evm[a.id])).catch(()=>{});pintarFila();
   m.querySelectorAll('[data-abrir]').forEach(b=>b.onclick=async()=>{await gravarRascunho();dia=b.dataset.abrir;largarEdicao();re('hoje')});
   const err=e=>{if($('#hm'))$('#hm').textContent=e.message;avisar(e.message,true)},done=()=>{largarEdicao();return re('hoje')};
   ligarPatio(m);
@@ -255,6 +433,8 @@ V.hoje=async m=>{
     chips();
     $('#dmais').onclick=()=>{const n=$('#dn').value.trim(),t=$('#dt').value;if(!n){avisar('Digite o número do documento antes de incluir mais um.',true);$('#dn').focus();return}if(!docsX.some(d=>d.tipo===t&&d.num===n))docsX=[...docsX,{tipo:t,num:n}];$('#dn').value='';chips();agendar();$('#dn').focus()};
     ligarSugestoes(agendar);ligarDitado(agendar);
+    $('#aq').onclick=()=>$('#fq').click();$('#cam').onclick=()=>$('#fcam').click();
+    for(const x of['#fq','#fcam'])$(x).onchange=ev=>{const l=[...ev.target.files];ev.target.value='';receber(l,edit&&!sealed?edit:null).catch(err)};
     acao($('#cop'),async()=>{const t=$('#tx').value.trim();if(!t){avisar('Escreva a atividade antes de copiar.',true);return}await navigator.clipboard.writeText('Revise a ortografia e a clareza do texto abaixo, sem mudar fatos, nomes, horários ou números. Devolva só o texto revisado.\n\n'+t);avisar('Texto copiado. Cole no Copilot, revise e traga de volta.')});
   }
   if($('#bauth'))acao($('#bauth'),async()=>{try{if(await hRef.requestPermission({mode:'readwrite'})==='granted'){await app.useDir(hRef);precisaAutorizar=false;alertaPasta=await app.verificarPasta();re('hoje')}else err(new Error('Permissão não concedida.'))}catch(e){err(e)}});
@@ -263,7 +443,6 @@ V.hoje=async m=>{
   acao($('#bau'),async()=>{try{const v=await perguntar({titulo:'Marcar ausência em '+RT.brDate(dia)+'?',texto:'O dia é fechado na hora e não pode mais ser alterado.',ok:'Marcar ausência',campos:[{id:'mot',rotulo:'Motivo',opcoes:AUS}]});if(!v)return;await app.ausencia(dia,v.mot);await done()}catch(e){err(e)}});
   acao($('#bauRem'),async()=>{try{await app.ausencia(dia,null);await done()}catch(e){err(e)}});
   acao($('#bem'),()=>go('email'));
-  acao($('#lotB'),async()=>{const fs=$('#lotF').files;if(!fs.length){avisar('Escolha as fotos ou PDFs.',true);return}const at=$('#lotAt').value;let ok=0;const falhas=[];for(const f of fs){try{await app.anexar(at,await prep(f));ok++}catch(e){falhas.push(f.name+': '+e.message)}}avisar(ok+' arquivo(s) anexado(s).'+(falhas.length?'\nFalhas:\n'+falhas.join('\n'):''),!!falhas.length);await done()});
   acao($('#cpOk'),async()=>{try{const ids=[...m.querySelectorAll('[data-cp]:checked')].map(x=>x.dataset.cp);if(!ids.length){avisar('Marque ao menos uma atividade.',true);return}const r=await app.copiarDiaAnterior(dia,ids);copiaSel=null;avisar('Copiadas '+r.copiadas+' atividade(s) de '+RT.brDate(r.origem)+(r.ignoradas?'. Ignoradas '+r.ignoradas+' (categoria ou tipo de documento que não existe mais).':'.'));await done()}catch(e){err(e)}});
   if($('#cpNo'))$('#cpNo').onclick=()=>{copiaSel=null;re('hoje')};
   acao($('#bcorr'),async()=>{try{const v=await perguntar({titulo:'Corrigir a ausência de '+RT.brDate(dia),texto:'O dia fechado não muda. A correção entra como atividade de hoje.',ok:'Registrar correção',campos:[{id:'mot',rotulo:'Motivo da correção (ex.: marcação feita por engano)',obrigatorio:true},{id:'txt',rotulo:'O que foi realizado neste dia',obrigatorio:true}]});if(!v)return;const a=await app.anularAusencia(dia,v.mot,v.txt);avisar('Correção registrada hoje ('+RT.brDate(a.diaRef)+').');await done()}catch(e){err(e)}});
@@ -282,14 +461,15 @@ V.hoje=async m=>{
   };
   acao($('#bjson'),async()=>{try{await baixarArquivo('registro-'+dia+'.json',await app.registroJsonDoDia(dia),'application/json')}catch(e){err(e)}});
   m.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>{alvo=b.dataset.a;$('#fi').click()});
-  m.querySelectorAll('[data-r]').forEach(b=>acao(b,async()=>{if(!await perguntar({titulo:'Remover esta evidência?',texto:'O arquivo é apagado do app. O log guarda apenas o registro da remoção.',ok:'Remover',perigo:true}))return;try{await app.removerEv(b.dataset.r);await done()}catch(e){err(e)}}));
-  $('#fi').onchange=async ev=>{try{for(const f of ev.target.files)await app.anexar(alvo,await prep(f));await done()}catch(e){err(e)}};
+  m.querySelectorAll('[data-r]').forEach(b=>acao(b,async()=>{if(!await perguntar({titulo:'Remover esta evidência?',texto:'O arquivo é apagado do app e da pasta de backup. O log guarda só o registro da remoção.',ok:'Remover',perigo:true}))return;try{await app.removerEv(b.dataset.r);await done()}catch(e){err(e)}}));
+  $('#fi').onchange=ev=>{const l=[...ev.target.files];ev.target.value='';receber(l,alvo).catch(err)};
+  m.querySelectorAll('[data-ve]').forEach(b=>b.onclick=()=>{const l=lst.flatMap(a=>evm[a.id]);verEvidencia(l,l.findIndex(e=>e.id===b.dataset.ve),!sealed)});
   if(!comForm)return;
   acao($('#bg'),async()=>{
     const d=snap(),novo=!edit;
     try{
-      if(novo){await gravarRascunho();await app.criar({...d,diaRef:dia});await app.limparRascunho()}
-      else if(sealed)await app.retificar(edit,d);
+      if(novo){await gravarRascunho();const a=await app.criar({...d,diaRef:dia});await app.limparRascunho();if(filaAnexos.length){const l=filaAnexos;filaAnexos=[];await anexarEm(a.id,l);l.forEach(f=>f.url&&URL.revokeObjectURL(f.url))}}
+      else if(sealed){const a=await app.retificar(edit,d);if(filaAnexos.length){const l=filaAnexos;filaAnexos=[];await anexarEm(a.id,l)}}
       else await app.editar(edit,d);
       await done();if($('#tx'))$('#tx').focus();
     }catch(e){err(e)}
@@ -354,7 +534,7 @@ V.email=async m=>{
   $('#fmt').onchange=e=>{m.dataset.fmt=e.target.value;re('email')};
   acao($('#es'),async()=>{try{if(await confirmarSelagem(k))await re('email')}catch(e){say('Falha: '+e.message)}});
   acao($('#ee'),async()=>{try{await app.marcarEnviado(k);await re('email')}catch(e){say('Falha: '+e.message)}});
-  acao($('#ed2'),async()=>{try{await imprimir('dossie-'+k,()=>app.dossie(k))}catch(e){say('Falha: '+e.message)}});
+  acao($('#ed2'),async()=>{try{await imprimir('dossie-'+k,av=>app.dossie(k,(e,b)=>imagensDossie(e,b,av)))}catch(e){say('Falha: '+e.message)}});
   if(corpo){
     $('#ca2').onclick=()=>navigator.clipboard.writeText(corpo.assunto).then(()=>$('#cm2').textContent='Assunto copiado.').catch(e=>say('Falha: '+e.message));
     $('#cc2').onclick=async()=>{try{await navigator.clipboard.write([new ClipboardItem({'text/html':new Blob([corpo.html],{type:'text/html'}),'text/plain':new Blob([corpo.texto],{type:'text/plain'})})]);$('#cm2').textContent='Corpo copiado ('+(corpo.formato==='tabela'?'tabela':'lista')+'). Cole no Outlook e confira as bordas da tabela.'}catch(e){say('Falha na cópia formatada: '+e.name+'. Copie manualmente pelo campo de texto.')}};
@@ -422,7 +602,7 @@ V.guia=async m=>{
   <ol>
     <li><b>Registrar:</b> escreva a atividade em Hoje ou use um atalho. Se registrar depois, informe a hora em que fez: ela vale para o pátio e para o e-mail, que também mostra a hora do registro.</li>
     <li><b>Rotinas:</b> use Repetir em uma atividade para que ela apareça nos dias certos. Só entra no registro quando você toca em Fiz.</li>
-    <li><b>Evidências:</b> anexe fotos ou PDFs à atividade correspondente.</li>
+    <li><b>Evidências:</b> escolha, arraste, cole com Ctrl+V ou fotografe, e escreva a legenda. O original fica guardado sem alteração; no dossiê, cada página de PDF vira imagem.</li>
     <li><b>Pendências:</b> importe o backup do app de tarefas quando precisar. A baixa cria a atividade no dia, então dê baixa só depois de concluir.</li>
     <li><b>Fechar o dia:</b> confira o resumo e feche. Depois disso, o dia só aceita retificação.</li>
     <li><b>Enviar:</b> em E-mail, copie o corpo, cole no Outlook e marque como enviado.</li>
@@ -461,8 +641,9 @@ V.rel=async m=>{
 V.int=async m=>{
   const s=app.status(),say=t=>{if($('#pm'))$('#pm').textContent=t};
   const escolher=()=>{if(!window.showDirectoryPicker)throw new Error('Este navegador ou esta visualização não permite escolher pasta. Use o Chrome no computador, com o arquivo .html ou o endereço do app.');return showDirectoryPicker({mode:'readwrite'})};
-  m.innerHTML=`<h2>Integridade e backup</h2><div class="card"><b>Pasta de backup:</b> ${s.pasta?esc(s.pasta):'<span class="bad">não autorizada</span>'}<br>Última gravação: ${s.ultima?esc(dh(s.ultima)):'sem gravação nesta sessão'} · Dias pendentes: ${s.pendentes.length}${s.erro?`<br><span class="bad">Erro: ${esc(s.erro)}</span>`:''}<div class="row"><button id="bp">Escolher pasta</button><button id="br">Reautorizar e sincronizar</button><button id="bf">Verificar pasta</button><button id="bdg">Diagnosticar pasta</button><button id="bt">Restaurar da pasta</button><button id="bx">Exportar JSON</button></div><p id="pm" class="mut"></p></div><div class="card"><b>Importar backup JSON</b><p class="mut">Só funciona em registro vazio. Use em um registro novo para trazer dados exportados deste ou de outro computador.</p><input type="file" id="ij" accept=".json,application/json"><div class="row"><button id="bij">Importar</button></div><p id="im" class="mut"></p></div><div class="row"><button id="bv">Conferir tudo (log, dias fechados e evidências)</button></div><div id="iv"></div><div class="card"><b>Últimos eventos</b><table id="ev"></table></div>`;
+  m.innerHTML=`<h2>Integridade e backup</h2><div class="card"><b>Pasta de backup:</b> ${s.pasta?esc(s.pasta):'<span class="bad">não autorizada</span>'}<br>Última gravação: ${s.ultima?esc(dh(s.ultima)):'sem gravação nesta sessão'} · Dias pendentes: ${s.pendentes.length}${s.erro?`<br><span class="bad">Erro: ${esc(s.erro)}</span>`:''}<br><span id="uso" class="mut"></span><div class="row"><button id="bp">Escolher pasta</button><button id="br">Reautorizar e sincronizar</button><button id="bf">Verificar pasta</button><button id="bdg">Diagnosticar pasta</button><button id="bt">Restaurar da pasta</button><button id="bx">Exportar JSON</button></div><p id="pm" class="mut"></p></div><div class="card"><b>Importar backup JSON</b><p class="mut">Só funciona em registro vazio. Use em um registro novo para trazer dados exportados deste ou de outro computador.</p><input type="file" id="ij" accept=".json,application/json"><div class="row"><button id="bij">Importar</button></div><p id="im" class="mut"></p></div><div class="row"><button id="bv">Conferir tudo (log, dias fechados e evidências)</button></div><div id="iv"></div><div class="card"><b>Últimos eventos</b><table id="ev"></table></div>`;
   const redo=()=>re('int');
+  if(navigator.storage&&navigator.storage.estimate)navigator.storage.estimate().then(e=>{if($('#uso')&&e.quota)$('#uso').textContent='Espaço usado neste navegador: '+app.tamTxt(e.usage)+' de '+app.tamTxt(e.quota)+'.'}).catch(()=>{});
   $('#bp').onclick=async()=>{try{const d=await escolher();const ok=await app.setDir(d);await store.put('config',{id:'pasta',handle:d});hRef=d;precisaAutorizar=false;await app.log('pasta.escolher',{ok});await redo()}catch(e){if(e.name!=='AbortError')say('Falha: '+e.message)}};
   $('#br').onclick=async()=>{try{if(!hRef)throw new Error('Escolha a pasta primeiro.');if(await hRef.requestPermission({mode:'readwrite'})!=='granted')throw new Error('Permissão negada.');await app.useDir(hRef);precisaAutorizar=false;await redo()}catch(e){say('Falha: '+e.message)}};
   $('#bdg').onclick=async()=>{say('Lendo a pasta...');try{const d=await app.diagnosticarPasta();say('Pasta "'+d.pasta+'": '+d.novoLayout+' dia(s) no formato AAAA/MM/DIA e '+d.antigoLayout+' dia(s) direto na raiz (formato antigo). Registros lidos: '+d.registrosLidos+'. Evidências encontradas: '+d.evidenciasEncontradas+', faltando: '+d.evidenciasFaltando+'.'+(d.problemas.length?' Problemas: '+d.problemas.join('; '):''))}catch(e){say('Falha: '+e.message)}};
@@ -472,7 +653,7 @@ V.int=async m=>{
     const d=await app.exportarTudo(),falta=d.evidencias.filter(e=>e.semConteudo).map(e=>e.id);
     await baixarArquivo('registro-trabalhos-'+RT.dayKey(Date.now())+'.json',JSON.stringify(d),'application/json');
     await app.marcarBackup();await app.log('exportar.json',{atividades:d.atividades.length,evidenciasSemConteudo:falta.length});
-    say('Backup gerado com '+d.atividades.length+' atividade(s) e '+d.evidencias.length+' evidência(s).'+(falta.length?' ATENÇÃO: sem o conteúdo de '+falta.join(', ')+', que não está mais neste navegador.':''));
+    say('Backup gerado com '+d.atividades.length+' atividade(s) e '+d.evidencias.length+' evidência(s).'+(falta.length?' ATENÇÃO: o arquivo não leva o conteúdo de '+falta.join(', ')+', por ser grande demais ou não estar neste navegador. Confira na pasta de backup.':''));
   });
   const show=async(fotos=false)=>{
     const r=await app.verifyAll(fotos);
