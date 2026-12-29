@@ -119,7 +119,7 @@ function criarTrava(nome){
   };
 }
 
-const VERSAO_APP='1.9.0';
+const VERSAO_APP='1.10.0';
 const DEF={id:'main',nome:'',
   para:[],
   cc:[],
@@ -145,6 +145,11 @@ function makeApp(store,now=()=>Date.now()){
     if(!c){c=structuredClone(DEF);await store.put('config',c);await log('config.init',{})}
     else if(!c.atalhos){c.atalhos=structuredClone(DEF.atalhos);await store.put('config',c);await log('config.migrar',{para:'E2'})}
     if(c.nome===undefined){c.nome=DEF.nome;await store.put('config',c)}
+    if(!Array.isArray(c.jornadas)){
+      const j=c.jornada||DEF.jornada;c.jornadas=[{desde:'0000-00-00',dias:['',j.demais,j.demais,j.demais,j.demais,j.sexta,'']}];
+      await store.put('config',c);
+    }
+    for(const x of['agenda','justificativas','jornadaDia'])if(!c[x]||typeof c[x]!=='object')c[x]={};
     if(!Array.isArray(c.rotinas)){c.rotinas=[];await store.put('config',c)}
     if(!c.tiposDoc){c.tiposDoc=structuredClone(DEF.tiposDoc);await store.put('config',c);await log('config.migrar',{para:'tiposDoc'})}
     if(!c.modeloEmail){c.modeloEmail=structuredClone(DEF.modeloEmail);await store.put('config',c)}
@@ -154,7 +159,26 @@ function makeApp(store,now=()=>Date.now()){
     const c={...await getConfig(),...p,id:'main'};
     await store.put('config',c);await log('config.update',{campos:Object.keys(p).sort()});return c;
   }
-  const jornadaPara=(k,c)=>weekday(k)==='Sexta'?c.jornada.sexta:c.jornada.demais;
+  const JOR=/^([01]\d|2[0-3])(:[0-5]\d)?x([01]\d|2[0-3])(:[0-5]\d)?$/;
+  const semana=k=>new Date(k+'T12:00:00Z').getUTCDay();
+  // Ajuste do dia > tabela vigente na data > '' (sem jornada). Mudar a tabela nunca altera dias anteriores à vigência.
+  function jornadaPara(k,c){
+    if(c.jornadaDia&&c.jornadaDia[k]!==undefined)return c.jornadaDia[k];
+    const t=(c.jornadas||[]).filter(j=>j.desde<=k).sort((a,b)=>a.desde<b.desde?1:-1)[0];
+    return t?t.dias[semana(k)]||'':'';
+  }
+  // ---- Feriados: nacionais (Leis 662/1949, 6.802/1980, 9.093/1995 e 14.759/2023), SP (Lei 9.497/1997) e Santos (Decreto 11.111/2025)
+  function pascoa(a){const g=a%19,c=Math.floor(a/100),h=(c-Math.floor(c/4)-Math.floor((8*c+13)/25)+19*g+15)%30,i=h-Math.floor(h/28)*(1-Math.floor(29/(h+1))*Math.floor((21-g)/11)),j=(a+Math.floor(a/4)+i+2-c+Math.floor(c/4))%7,l=i-j,m=3+Math.floor((l+40)/44);return Date.UTC(a,m-1,l+28-31*Math.floor(m/4),12)}
+  const fers=new Map();
+  function feriado(k){
+    const a=+k.slice(0,4);
+    if(!fers.has(a)){
+      const p=pascoa(a),m=n=>new Date(p+n*864e5).toISOString().slice(0,10),f={'01-01':'Confraternização Universal','01-26':'Aniversário de Santos','04-21':'Tiradentes','05-01':'Dia do Trabalho','07-09':'Revolução Constitucionalista','09-07':'Independência','09-08':'Nossa Senhora do Monte Serrat','10-12':'Nossa Senhora Aparecida','11-02':'Finados','11-15':'Proclamação da República','12-25':'Natal'};
+      if(a>=2024)f['11-20']='Consciência Negra';
+      const o={};for(const x in f)o[a+'-'+x]=f[x];o[m(-2)]='Paixão de Cristo';o[m(60)]='Corpus Christi';fers.set(a,o);
+    }
+    return fers.get(a)[k]||null;
+  }
   async function conferirLog(){
     const{l,cab}=await travaLog(async()=>({l:await audit(),cab:await store.get('config','audit-cabeca')}));
     const a=await verifyAudit(l),u=l[l.length-1];
@@ -235,6 +259,8 @@ function makeApp(store,now=()=>Date.now()){
     if(!num&&op.docsExtra){const p=op.docsExtra.shift();tipo=p.tipo;num=p.num;if(!op.docsExtra.length)op.docsExtra=undefined}
     return{texto,categoria:d.categoria,status:d.status,docTipo:tipo,docNum:num,...op};
   }
+  // Altera a configuração e registra no log o evento próprio da mudança.
+  async function mudarCfg(f,evento,dados){const c=await getConfig();for(const x of['agenda','justificativas','jornadaDia'])c[x]={...(c[x]||{})};f(c);await store.put('config',c);await log(evento,dados);return c}
   function conferirHora(d,ref){
     if(d.horaExec&&ref===dayKey(now())&&d.horaExec>hora(new Date(now()).toISOString()))throw new Error('A hora de execução ainda não chegou. Confira o horário.');
   }
@@ -245,6 +271,7 @@ function makeApp(store,now=()=>Date.now()){
     if(await store.get('config','ausencia-'+ref))throw new Error('O dia '+brDate(ref)+' está marcado como ausência. Remova a ausência antes de registrar atividades.');
     conferirHora(d,ref);
     const a=semVazios({...await clean(d,cfg),id:await nextId(),diaRef:ref,criadoEm:new Date(t0).toISOString(),retroativo:hoje>ref,rotinaId:d.rotinaId||undefined});
+    const prev=cfg.agenda&&cfg.agenda[ref];if(prev)await mudarCfg(c=>{delete c.agenda[ref]},'dia.previsao',{dia:ref,motivo:null});
     await store.put('activities',a);await log('atividade.criar',{id:a.id,diaRef:ref,retroativo:a.retroativo});await mark(ref);return a;
   }
   async function editar(id,p){
@@ -254,7 +281,11 @@ function makeApp(store,now=()=>Date.now()){
     const n=semVazios({...a,...await clean({...a,...p},await getConfig(),a)});
     const campos=[...new Set([...Object.keys(n),...Object.keys(a)])].filter(k=>JSON.stringify(n[k])!==JSON.stringify(a[k])).sort();
     if(!campos.length)return a;
-    await store.put('activities',n);await log('atividade.editar',{id,campos,antes:await sha256(canon(a))});await mark(a.diaRef);return n;
+    // Cada edição guarda a versão anterior inteira; "edicoes" entra na atividade e as versões entram no fechamento do dia.
+    n.edicoes=(a.edicoes||0)+1;
+    const v=(await store.get('config','versoes-'+id))||{id:'versoes-'+id,atividade:id,dia:a.diaRef,lista:[]};
+    await store.lote([['activities',n],['config',{...v,lista:[...v.lista,{ate:new Date(now()).toISOString(),dados:a}]}]]);
+    await log('atividade.editar',{id,campos,antes:await sha256(canon(a))});await mark(a.diaRef);return n;
   }
   async function excluir(id){
     const a=await store.get('activities',id);if(!a)throw new Error('Atividade inexistente.');
@@ -267,7 +298,7 @@ function makeApp(store,now=()=>Date.now()){
   }
   async function apagarAtividade(a,extra=[]){
     const evid=await evDe(a.id);
-    await store.lote([['activities',null,a.id],...evid.map(e=>['evidences',null,e.id]),...extra]);
+    await store.lote([['activities',null,a.id],['config',null,'versoes-'+a.id],...evid.map(e=>['evidences',null,e.id]),...extra]);
     await apagarConteudo(evid);
     return evid;
   }
@@ -378,7 +409,10 @@ function makeApp(store,now=()=>Date.now()){
   // ---- Etapa 5: selagem, retificação, e-mail e dossiê
   const escH=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const dataHora=iso=>new Date(iso).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'});
-  const AUS=['Feriado','Folga','Férias','Outro'];
+  const AUS=['Feriado','Férias','Folga','Banco de horas','Compensação de horas','Atestado médico','Atestado de acompanhante','Declaração de comparecimento','Curso ou treinamento externo','Outro'];
+  // Motivos ligados à saúde: fora do app aparecem só como ausência justificada (LGPD, art. 5º, II).
+  const RESERVADO=new Set(['Atestado médico','Atestado de acompanhante','Declaração de comparecimento']);
+  const motivoPublico=m=>RESERVADO.has(m)?'Ausência justificada':m;
   async function ultimoSelado(){const d=await store.all('days');return d.length?d.map(x=>x.day).sort().pop():null}
   const porDia=l=>{const m=new Map();for(const x of l){if(!m.has(x.diaRef))m.set(x.diaRef,[]);m.get(x.diaRef).push(x)}return m};
   const contextoItens=async()=>({atv:porDia(await store.all('activities')),evi:porDia(await store.all('evidences'))});
@@ -389,10 +423,11 @@ function makeApp(store,now=()=>Date.now()){
     const hs=[],cobre=p=>!modelo||modelo.some(i=>i.startsWith(p));
     for(const a of ctx.atv.get(k)||[])hs.push(await sha256(canon(a)));
     for(const e of ctx.evi.get(k)||[]){hs.push(e.hash);if(e.legenda&&cobre('legenda:'))hs.push('legenda:'+await sha256(canon({id:e.id,atividade:e.atividade,nome:e.nome,legenda:e.legenda})))}
-    for(const[p,id] of[['ausencia:','ausencia-'+k],['retrato:','retrato-'+k]]){
+    for(const[p,id] of[['ausencia:','ausencia-'+k],['retrato:','retrato-'+k],['parcial:','parcial-'+k]]){
       if(!cobre(p))continue;
       const o=await store.get('config',id);if(o)hs.push(p+await sha256(canon(o)));
     }
+    if(cobre('versoes:'))for(const a of ctx.atv.get(k)||[])if(a.edicoes){const o=await store.get('config','versoes-'+a.id);hs.push('versoes:'+(o?await sha256(canon(o)):'ausente'))}
     return hs.sort();
   }
   // Retrato: pendências e baixas como estavam na selagem, para o e-mail não mudar depois.
@@ -409,7 +444,7 @@ function makeApp(store,now=()=>Date.now()){
     const lim=now()-864e5;
     return Object.keys(primeiro).filter(k=>Date.parse(primeiro[k])<lim).sort();
   }
-  async function selar(k){
+  async function selar(k,lote){
     const hoje=dayKey(now());
     if(!isDia(k))throw new Error('Data inválida.');
     if(k>hoje)throw new Error('Não é possível fechar dia futuro.');
@@ -419,30 +454,131 @@ function makeApp(store,now=()=>Date.now()){
     const n=(await store.all('activities')).filter(x=>x.diaRef===k).length;
     if(!n&&!(await store.get('config','ausencia-'+k)))throw new Error('Registre uma atividade ou a ausência antes de fechar.');
     const selados=new Set((await store.all('days')).map(d=>d.day));
-    const pendAnt=[...new Set([...(await store.all('activities')).map(x=>x.diaRef),...(await store.all('config')).filter(c=>String(c.id).startsWith('ausencia-')).map(c=>c.dia)])].filter(x=>x<k&&!selados.has(x)).sort();
+    const pendAnt=[...new Set([...(await store.all('activities')).map(x=>x.diaRef),...(await store.all('config')).filter(c=>String(c.id).startsWith('ausencia-')).map(c=>c.dia),...Object.keys((await getConfig()).agenda)])].filter(x=>x<k&&(!u||x>u)&&!selados.has(x)).sort();
     if(pendAnt.length)throw new Error('Feche o dia '+brDate(pendAnt[0])+' antes: dias anteriores abertos ficariam travados para sempre.');
     await tirarRetrato(k);
     const items=await itensDoDia(k),prev=u?(await store.get('days',u)).seal:'',at=new Date(now()).toISOString();
     const seal=await sealOf(prev,k,items,at);
-    await store.put('days',{id:k,day:k,items,at,prev,seal});
+    await store.put('days',{id:k,day:k,items,at,prev,seal,...(lote?{lote}:{})});
     await log('dia.selar',{dia:k,itens:items.length,seal:seal.slice(0,16)});
     await mark(k);return seal;
   }
+  // ---- Fechamento em sequência: do dia aberto mais antigo até k, num passo só
+  async function planoFechamento(k){
+    const cfg=await getConfig(),s=await lerSituacoes(),u=await ultimoSelado(),dias=[],vazios=[];
+    const ini=u?maisDias(u,1):s.comRegistro.concat(Object.keys(cfg.agenda)).filter(x=>x<=k).sort()[0]||k;
+    for(let d=ini;d<=k;d=maisDias(d,1)){
+      const x=s.de(d);
+      if(x.n||x.sit==='ausente'||(x.sit==='previsto'))dias.push({dia:d,atividades:x.n,motivo:x.n?null:x.motivo});
+      else if(d<k&&x.util&&!x.justificativa)vazios.push(d);
+    }
+    return{dias,vazios:vazios.slice(-60)};
+  }
+  async function fecharAte(k,just={}){
+    if(!isDia(k)||k>dayKey(now()))throw new Error('Não é possível fechar dia futuro.');
+    const p=await planoFechamento(k);
+    if(!p.dias.length||p.dias[p.dias.length-1].dia!==k)throw new Error('Registre uma atividade ou a ausência antes de fechar.');
+    for(const d of p.vazios)if(String(just[d]||'').trim())await justificar(d,just[d]);
+    const lote=new Date(now()).toISOString(),feitos=[];
+    for(const d of p.dias){
+      const cfg=await getConfig(),m=cfg.agenda[d.dia];
+      if(m){
+        if(!d.atividades&&!await store.get('config','ausencia-'+d.dia)){await store.put('config',{id:'ausencia-'+d.dia,dia:d.dia,motivo:m,prevista:true});await log('dia.ausencia',{dia:d.dia,motivo:m,prevista:true})}
+        await mudarCfg(c=>{delete c.agenda[d.dia]},'dia.previsao',{dia:d.dia,motivo:null,cumprida:!d.atividades});
+      }
+      await selar(d.dia,lote);feitos.push(d.dia);
+    }
+    return feitos;
+  }
+  const PRAZO=10*60000;
+  // Até quando o último fechamento pode ser desfeito; null quando não pode mais.
+  async function prazoDesfazer(k){
+    const d=await store.get('days',k);if(!d||k!==await ultimoSelado())return null;
+    const fim=Date.parse(d.at)+PRAZO;if(now()>=fim)return null;
+    const grupo=(await store.all('days')).filter(x=>x.day===k||(d.lote&&x.lote===d.lote)).map(x=>x.day).sort();
+    for(const g of grupo)if(await store.get('config','envio-'+g))return null;
+    return{fim:new Date(fim).toISOString(),dias:grupo};
+  }
+  async function desfazerFechamento(k){
+    const p=await prazoDesfazer(k);
+    if(!p)throw new Error('O fechamento só pode ser desfeito por 10 minutos, no último dia fechado e antes de marcar o envio.');
+    const set=new Set(p.dias),ids=new Set((await store.all('activities')).filter(a=>set.has(a.diaRef)).map(a=>a.id));
+    if((await store.all('activities')).some(a=>a.retificaId&&ids.has(a.retificaId)&&!set.has(a.diaRef)))throw new Error('Já existe retificação de um registro deste fechamento. Ele não pode mais ser desfeito.');
+    for(const d of p.dias)if(await store.get('config','ausencia-anulada-'+d))throw new Error('A ausência de '+brDate(d)+' já foi corrigida. O fechamento não pode mais ser desfeito.');
+    const ops=[],cods=[],volta={};
+    for(const d of[...p.dias].reverse()){
+      const x=await store.get('days',d);cods.push(x.seal.slice(0,16));
+      ops.push(['days',null,d],['config',null,'retrato-'+d]);
+      const au=await store.get('config','ausencia-'+d);if(au){ops.push(['config',null,'ausencia-'+d]);if(au.prevista)volta[d]=au.motivo}
+    }
+    await store.lote(ops);await log('dia.reabrir',{dias:p.dias,selos:cods});
+    if(Object.keys(volta).length)await mudarCfg(c=>Object.assign(c.agenda,volta),'dia.previsao',{dias:Object.keys(volta).length,restaurada:true});
+    for(const d of p.dias)st.pend.add(d);await fila();await flush();return p.dias;
+  }
+  // ---- Dia de trabalho sem registro: justificativa com data, sem reabrir nada
+  async function justificar(k,texto){
+    const t=String(texto||'').trim();if(!isDia(k)||k>=dayKey(now()))throw new Error('Só dias passados podem ser justificados.');
+    if(t.length>300)throw new Error('Justificativa acima de 300 caracteres.');
+    if((await listar(k)).length||await store.get('config','ausencia-'+k))throw new Error('O dia '+brDate(k)+' já tem registro.');
+    if(!t)throw new Error('Escreva a justificativa.');
+    await mudarCfg(c=>{c.justificativas[k]={texto:t,em:new Date(now()).toISOString()}},'dia.justificar',{dia:k,hash:await sha256(t)});await flush();
+  }
+  // ---- Ausências previstas: férias por período, inclusive datas futuras. Só viram ausência quando você fecha.
+  async function preverAusencia(de,ate,motivo,todos=false){
+    if(!isDia(de)||!isDia(ate)||ate<de)throw new Error('Período inválido: confira as datas.');
+    if(!AUS.includes(motivo))throw new Error('Motivo de ausência inválido.');
+    if(diffDias(de,ate)>365)throw new Error('Período acima de um ano.');
+    const cfg=await getConfig(),u=await ultimoSelado(),s=await lerSituacoes(),ok=[],fora=[];
+    for(let d=de;d<=ate;d=maisDias(d,1)){
+      const x=s.de(d);
+      if(!todos&&!(jornadaPara(d,cfg)&&!feriado(d)))continue;
+      if((u&&d<=u)||x.n||x.sit==='ausente')fora.push(d);else ok.push(d);
+    }
+    if(!ok.length)throw new Error(fora.length?'Nenhum dia livre no período: eles já têm registro ou são anteriores ao último dia fechado.':'O período não tem dia de trabalho.');
+    await mudarCfg(c=>ok.forEach(d=>{c.agenda[d]=motivo}),'dia.previsao',{de,ate,motivo,dias:ok.length});await flush();
+    return{dias:ok,fora};
+  }
+  async function retirarPrevisao(dias){await mudarCfg(c=>dias.forEach(d=>{delete c.agenda[d]}),'dia.previsao',{dias:dias.length,motivo:null});await flush()}
+  async function ausenciaParcial(k,p){
+    await checkOpen(k);if(k>dayKey(now()))throw new Error('Data futura não permitida.');
+    if(p===null){await store.del('config','parcial-'+k);await log('dia.parcial',{dia:k,motivo:null});await mark(k);return}
+    if(!AUS.includes(p.motivo))throw new Error('Motivo de ausência inválido.');
+    if(!HORA.test(p.de)||!HORA.test(p.ate)||p.ate<=p.de)throw new Error('Confira o horário da ausência: o fim precisa ser depois do início.');
+    if(await store.get('config','ausencia-'+k))throw new Error('O dia já está marcado como ausência inteira.');
+    await store.put('config',{id:'parcial-'+k,dia:k,motivo:p.motivo,de:p.de,ate:p.ate});await log('dia.parcial',{dia:k,motivo:p.motivo});await mark(k);
+  }
+  async function ajustarJornada(k,j){
+    if(!isDia(k))throw new Error('Data inválida.');await checkOpen(k);
+    const t=String(j||'').trim();if(t&&!JOR.test(t))throw new Error('Jornada inválida. Use o formato 08x17 ou 08x17:30.');
+    await mudarCfg(c=>{if(j===null)delete c.jornadaDia[k];else c.jornadaDia[k]=t},'dia.jornada',{dia:k,jornada:j===null?null:t});await flush();
+  }
+  async function salvarJornada(desde,dias){
+    if(!isDia(desde)&&desde!=='0000-00-00')throw new Error('Informe a data em que a jornada começa a valer.');
+    if(!Array.isArray(dias)||dias.length!==7||dias.some(x=>x&&!JOR.test(x)))throw new Error('Jornada inválida. Use o formato 08x17 ou 08x17:30, ou deixe vazio no dia sem jornada.');
+    const c=await getConfig();return setConfig({jornadas:[...c.jornadas.filter(x=>x.desde!==desde),{desde,dias}].sort((a,b)=>a.desde<b.desde?-1:1)});
+  }
+  async function retirarJornada(desde){
+    if(!isDia(desde)||desde<=dayKey(now()))throw new Error('Só uma jornada que ainda não começou pode ser retirada.');
+    return setConfig({jornadas:(await getConfig()).jornadas.filter(x=>x.desde!==desde)});
+  }
   async function retificar(origemId,d){
+    const motivoRet=String(d.motivoRet||'').trim();if(!motivoRet)throw new Error('Escreva o motivo da retificação.');
+    if(motivoRet.length>300)throw new Error('Motivo acima de 300 caracteres.');
     const o=await store.get('activities',origemId);
     if(!o)throw new Error('Atividade inexistente.');
     if(!(await store.get('days',o.diaRef)))throw new Error('Retificação só se aplica a registro fechado. Em dia aberto, use editar.');
     const hoje=dayKey(now());
     if(await store.get('days',hoje))throw new Error('Hoje já está fechado: a retificação entra no próximo dia aberto.');
-    const a=semVazios({...await clean(d,await getConfig(),o),id:await nextId(),diaRef:hoje,criadoEm:new Date(now()).toISOString(),retroativo:false,retificaId:origemId});
+    const a=semVazios({...await clean(d,await getConfig(),o),id:await nextId(),diaRef:hoje,criadoEm:new Date(now()).toISOString(),retroativo:false,retificaId:origemId,motivoRet});
     await store.put('activities',a);await log('atividade.retificar',{id:a.id,origem:origemId});await mark(hoje);return a;
   }
   async function ausencia(k,motivo){
     if(!isDia(k))throw new Error('Data inválida.');
-    if(motivo!==null&&!AUS.includes(motivo))throw new Error('Motivo inválido (Feriado, Folga, Férias ou Outro).');
+    if(motivo!==null&&!AUS.includes(motivo))throw new Error('Motivo de ausência inválido.');
     if(k>dayKey(now()))throw new Error('Data futura não permitida.');
     await checkOpen(k);
     if(motivo===null){
+      const c=await getConfig();if(c.agenda[k])await mudarCfg(x=>{delete x.agenda[k]},'dia.previsao',{dia:k,motivo:null});
       await store.del('config','ausencia-'+k);
       await log('dia.ausencia',{dia:k,motivo:null});await mark(k);return;
     }
@@ -456,6 +592,7 @@ function makeApp(store,now=()=>Date.now()){
       throw e;
     }
     await log('dia.ausencia',{dia:k,motivo});
+    if((await getConfig()).agenda[k])await mudarCfg(x=>{delete x.agenda[k]},'dia.previsao',{dia:k,motivo:null,cumprida:true});
     return seal;
   }
   async function marcarEnviado(k){
@@ -487,24 +624,26 @@ function makeApp(store,now=()=>Date.now()){
     const hoje=dayKey(now()),ontem=dayKey(now()-864e5);
     const quando=k===hoje?'na data de hoje':k===ontem?'na data de ontem':'em '+brDate(k);
     const atividades=[];
-    const anulada=await store.get('config','ausencia-anulada-'+k);const motivoAus=r.aus&&!r.acts.length&&!anulada?r.aus.motivo:null;
+    const anulada=await store.get('config','ausencia-anulada-'+k);const motivoAus=r.aus&&!r.acts.length&&!anulada?motivoPublico(r.aus.motivo):null;const par=await store.get('config','parcial-'+k);
     if(!motivoAus)for(const a of [...r.acts].sort(porHora)){
       let retif=null;
-      if(a.retificaId){const o=await store.get('activities',a.retificaId);retif=o?brDate(o.diaRef).slice(0,5):'dia anterior'}
+      if(a.retificaId){const o=await store.get('activities',a.retificaId);retif=o?brDate(o.diaRef).slice(0,5):'dia anterior';if(a.motivoRet)retif+=': '+a.motivoRet}
       atividades.push({hora:periodo(a),registro:(a.retroativo?dataHora(a.criadoEm).slice(0,5)+' ':'')+hora(a.criadoEm),retro:a.retroativo?dataHora(a.criadoEm).slice(0,5):'',texto:a.texto,comp:complemento(a),doc:docsTxt(a).join(', '),situacao:a.status,retif});
     }
     const foto=await store.get('config','retrato-'+k),pend=foto?foto.pendencias:await pendencias();
     const mod=r.cfg.modeloEmail||{saudacao:'Bom dia.',abertura:'Segue atividades realizadas {quando}.',assinatura:'At.'};
-    return{quando,saudacao:mod.saudacao,abertura:mod.abertura.replace('{quando}',quando),assinatura:mod.assinatura,assunto:'Trabalhos Realizados - '+(r.cfg.nome?r.cfg.nome+' - ':'')+jornadaPara(k,r.cfg)+' - '+brDate(k)+' - '+weekday(k),
-      para:r.cfg.para,cc:r.cfg.cc,ausencia:motivoAus,anulada:!!anulada,atividades,
+    return{quando,saudacao:mod.saudacao,abertura:mod.abertura.replace('{quando}',quando),assinatura:mod.assinatura,assunto:'Trabalhos Realizados - '+(r.cfg.nome?r.cfg.nome+' - ':'')+(jornadaPara(k,r.cfg)?jornadaPara(k,r.cfg)+' - ':'')+brDate(k)+' - '+weekday(k),
+      para:r.cfg.para,cc:r.cfg.cc,parcial:par?par.de+' às '+par.ate+', '+(RESERVADO.has(par.motivo)?'justificada':par.motivo.toLowerCase()):'',ausencia:motivoAus,anulada:!!anulada,atividades,
       baixas:(foto?foto.baixas:r.bai.filter(p=>!p.atividadeId)).map(p=>({titulo:p.titulo,feito:brDate(p.baixa).slice(0,5)})),
       pendencias:pend.map(p=>({titulo:p.titulo+(p.status==='done'?' (concluída, aguardando baixa)':''),prazo:p.prazo?brDate(p.prazo).slice(0,5):''})),
       evidencias:r.ev.map(e=>({id:e.id,nome:(e.legenda?e.legenda+', ':'')+e.nome,hash:e.hash})),selo:r.sealed.seal};
   }
+  const diaAus=m=>m==='Ausência justificada'?'Ausência justificada neste dia.':'Dia de ausência: '+m+'.';
   const marcas=a=>(a.retif?' (retificação do registro de '+a.retif+')':'')+(a.retro?' (registrado depois, em '+a.retro+')':'');
   const naLista=a=>(a.hora?a.hora+' - ':'')+a.texto+marcas(a)+(a.comp?'\n'+a.comp+'.':'')+(a.hora&&a.hora.slice(0,5)!==a.registro&&!a.retro?'\nRegistrada às '+a.registro+'.':'');
   function cauda(c){
     const L=[];
+    if(c.parcial)L.push('Ausência parcial: '+c.parcial+'.','');
     for(const b of c.baixas)L.push('- Baixa: '+b.titulo+' (Feito '+b.feito+')');
     L.push('','Tarefas a Realizar:');
     if(!c.pendencias.length)L.push('- Nenhuma.');
@@ -515,7 +654,7 @@ function makeApp(store,now=()=>Date.now()){
   }
   function textoLista(c){
     const L=[c.saudacao,'',c.abertura,''];
-    if(c.ausencia)L.push('Dia de ausência: '+c.ausencia+'.');else if(c.anulada)L.push('Ausência registrada neste dia foi anulada por correção.');
+    if(c.ausencia)L.push(diaAus(c.ausencia));else if(c.anulada)L.push('Ausência registrada neste dia foi anulada por correção.');
     else{
       c.atividades.forEach((a,i)=>{
         if(i)L.push('');
@@ -524,11 +663,11 @@ function makeApp(store,now=()=>Date.now()){
       });
       if(c.atividades.length&&c.baixas.length)L.push('');
     }
-    return L.concat(cauda(c)).join('\n');
+    return L.concat(c.parcial?['']:[]).concat(cauda(c)).join('\n');
   }
   function textoTabela(c){
     const L=[c.saudacao,'',c.abertura,''];
-    if(c.ausencia)L.push('Dia de ausência: '+c.ausencia+'.');else if(c.anulada)L.push('Ausência registrada neste dia foi anulada por correção.');
+    if(c.ausencia)L.push(diaAus(c.ausencia));else if(c.anulada)L.push('Ausência registrada neste dia foi anulada por correção.');
     else{
       L.push(['Nº','Horário','Atividade','Documento','Situação','Registrado'].join('\t'));
       c.atividades.forEach((a,i)=>L.push([i+1,a.hora,(a.texto+marcas(a)+(a.comp?' / '+a.comp:'')).replace(/[\n\t]+/g,' / '),a.doc,a.situacao,a.registro].join('\t')));
@@ -539,7 +678,7 @@ function makeApp(store,now=()=>Date.now()){
     const F='font-family:Calibri,Arial,sans-serif;font-size:11pt';
     const p=(s,extra='')=>'<p style="margin:0 0 8pt 0;'+F+';'+extra+'">'+escH(s).replace(/\n/g,'<br>')+'</p>';
     let H=p(c.saudacao)+p(c.abertura);
-    if(c.ausencia)H+=p('Dia de ausência: '+c.ausencia+'.');else if(c.anulada)H+=p('Ausência registrada neste dia foi anulada por correção.');
+    if(c.ausencia)H+=p(diaAus(c.ausencia));else if(c.anulada)H+=p('Ausência registrada neste dia foi anulada por correção.');
     else if(formato==='tabela'){
       const td='style="border:1px solid #808080;padding:4px 6px;vertical-align:top;'+F+'"';
       const th='style="border:1px solid #808080;padding:4px 6px;background:#D9E2F3;text-align:left;font-weight:bold;'+F+'"';
@@ -573,17 +712,19 @@ function makeApp(store,now=()=>Date.now()){
     const H=[];
     H.push('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Dossiê '+escH(brDate(k))+'</title><style>body{font:12px/1.4 Arial,sans-serif;color:#111;margin:20px}h1{font-size:17px}h2{font-size:14px;margin-top:18px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #999;padding:4px;vertical-align:top;text-align:left}.h{font-family:Consolas,monospace;font-size:10px;word-break:break-all}img{border:1px solid #999}.mini{max-width:110px;max-height:90px;display:block;margin:0 0 2px}td figure{margin:0 0 8px}td figcaption{font-size:11px}.pag{page-break-before:always;break-before:page}.pag img,.foto img{display:block;max-width:100%;max-height:235mm;margin:6px auto 0}.foto{break-inside:avoid;margin:0 0 18px}.foto img{max-height:150mm;margin-left:0}@media print{@page{margin:12mm}thead{display:table-header-group}tr{break-inside:avoid}}</style></head><body>');
     H.push('<h1>Dossiê de registro de trabalhos · '+escH(brDate(k))+' ('+escH(weekday(k))+')</h1>');
-    H.push('<p>Jornada: '+escH(jornadaPara(k,r.cfg))+' · Fechado em '+escH(dataHora(r.sealed.at))+'</p>');
+    H.push('<p>Jornada: '+escH(jornadaPara(k,r.cfg)||'sem jornada')+' · Fechado em '+escH(dataHora(r.sealed.at))+'</p>');
     H.push('<p>Integridade do sistema (log de auditoria, cadeia de selos e evidências do dia): '+(integ.ok&&!fotos.size?'confere':'<b>FALHA</b>')+'</p>');
     H.push('<p class="h">Selo do dia: '+escH(r.sealed.seal)+'</p>');
-    if(r.aus)H.push('<p>Dia de ausência: '+escH(r.aus.motivo)+'.'+(anul?' <b>Ausência anulada por correção em '+escH(brDate(anul.correcaoEm))+'.</b> Motivo: '+escH(anul.motivoCorrecao)+'.':'')+'</p>');
+    if(r.aus)H.push('<p>'+escH(diaAus(motivoPublico(r.aus.motivo)))+(anul?' <b>Ausência anulada por correção em '+escH(brDate(anul.correcaoEm))+'.</b> Motivo: '+escH(anul.motivoCorrecao)+'.':'')+'</p>');
     const vis=new Map();
     if(imagens)for(const e of r.ev){const b=await conteudo(e.id);if(b&&!fotos.has(e.id))try{vis.set(e.id,await imagens(e,b))}catch(x){vis.set(e.id,{paginas:[],erro:x.message})}}
+    const parc=await store.get('config','parcial-'+k);if(parc)H.push('<p>Ausência parcial: '+escH(parc.de+' às '+parc.ate+', '+(RESERVADO.has(parc.motivo)?'justificada':parc.motivo.toLowerCase()))+'.</p>');
     H.push('<h2>Atividades</h2><table><tr><th>Execução</th><th>Registrado</th><th>Categoria</th><th>Status</th><th>Atividade</th><th>Documento</th><th>Evidências</th></tr>');
     for(const a of [...r.acts].sort(porHora)){
       const ev=r.ev.filter(e=>e.atividade===a.id).map(e=>{const v=vis.get(e.id);return'<figure>'+(v&&v.mini?'<img class="mini" src="'+escH(v.mini)+'" alt="">':'')+'<figcaption><b>'+escH(e.id)+'</b> '+escH(e.legenda||e.nome)+'</figcaption></figure>'}).join('');
       let t='<span style="white-space:pre-wrap">'+escH(a.texto)+'</span>';
-      if(a.retificaId){const o=await store.get('activities',a.retificaId);t+='<br><i>Retificação do registro '+escH(a.retificaId)+(o?' ('+escH(brDate(o.diaRef))+')':'')+'</i>'}
+      if(a.retificaId){const o=await store.get('activities',a.retificaId);t+='<br><i>Retificação do registro '+escH(a.retificaId)+(o?' ('+escH(brDate(o.diaRef))+')':'')+(a.motivoRet?'. Motivo: '+escH(a.motivoRet):'')+'</i>'}
+      if(a.edicoes)t+='<br><i>Editada '+a.edicoes+' vez(es) antes do fechamento</i>';
       if(retBy[a.id])t+='<br><i>Retificado pelo registro '+escH(retBy[a.id])+'</i>';
       if(complemento(a))t+='<br><i>'+escH(complemento(a))+'</i>';
       H.push('<tr><td>'+escH(periodo(a))+'</td><td>'+escH(dataHora(a.criadoEm))+(a.retroativo?'<br>retroativo':'')+'</td><td>'+escH(a.categoria)+'</td><td>'+escH(a.status)+'</td><td>'+t+'</td><td>'+escH(docsTxt(a).join(', '))+'</td><td>'+ev+'</td></tr>');
@@ -618,6 +759,7 @@ function makeApp(store,now=()=>Date.now()){
       .map(a=>({...a,selado:sel.has(a.diaRef),evidencias:evc[a.id]||0}))
       .sort((x,y)=>x.diaRef!==y.diaRef?(x.diaRef<y.diaRef?1:-1):(x.criadoEm<y.criadoEm?-1:1));
   }
+  const maisDias=(k,n)=>new Date(Date.parse(k+'T12:00:00Z')+n*864e5).toISOString().slice(0,10);
   const diffDias=(a,b)=>Math.round((Date.parse(b+'T12:00:00Z')-Date.parse(a+'T12:00:00Z'))/864e5);
   async function indicadores(mes){
     if(!/^\d{4}-\d{2}$/.test(mes))throw new Error('Mês inválido.');
@@ -782,14 +924,14 @@ function makeApp(store,now=()=>Date.now()){
     for(const s of selos)if(!s||!isDia(s.day)||s.id!==s.day||!Array.isArray(s.items)||typeof s.seal!=='string')falha('Selo inválido no arquivo.');
     for(const p of pendencias)if(!p||typeof p.id!=='string'||typeof p.titulo!=='string'||(p.prazo&&!isDia(p.prazo))||(p.baixa&&!isDia(p.baixa))||!PSTAT.includes(p.status))falha('Pendência inválida no arquivo.');
     for(const e of auditoria)if(!e||typeof e.id!=='string'||!Number.isInteger(e.n)||typeof e.type!=='string'||typeof e.at!=='string'||typeof e.hash!=='string')falha('Evento de auditoria inválido no arquivo.');
-    for(const x of extras)if(!x||!/^(ausencia|ausencia-anulada|envio|retrato)-\d{4}-\d{2}-\d{2}$/.test(x.id))falha('Marcação de dia inválida no arquivo.');
+    for(const x of extras)if(!x||!/^((ausencia|ausencia-anulada|envio|retrato|parcial)-\d{4}-\d{2}-\d{2}|versoes-A\d{6,})$/.test(x.id))falha('Marcação de dia inválida no arquivo.');
   }
-  const configValida=c=>c&&typeof c==='object'&&Array.isArray(c.para)&&Array.isArray(c.cc)&&Array.isArray(c.categorias)&&c.categorias.length&&c.jornada?{...c,id:'main'}:null;
+  const configValida=c=>c&&typeof c==='object'&&Array.isArray(c.para)&&Array.isArray(c.cc)&&Array.isArray(c.categorias)&&c.categorias.length&&c.jornada?{...c,id:'main',jornadas:Array.isArray(c.jornadas)&&c.jornadas.every(j=>j&&typeof j.desde==='string'&&Array.isArray(j.dias))?c.jornadas:undefined,rotinas:Array.isArray(c.rotinas)?c.rotinas:undefined}:null;
   async function importarTudo(o){
     if(!o||typeof o!=='object'||Array.isArray(o)||o.versao!==1)throw new Error('O arquivo não é um backup versão 1 deste registro.');
     for(const k of['atividades','evidencias','selos','pendencias','auditoria'])if(!Array.isArray(o[k]))throw new Error('Campo ausente no backup: '+k+'.');
     if(!await vazio())throw new Error('Importação só é permitida em registro vazio. Use este recurso em um registro novo.');
-    const extras=[...(o.ausencias||[]),...(o.envios||[]),...(o.retratos||[])];
+    const extras=[...(o.ausencias||[]),...(o.envios||[]),...(o.retratos||[]),...(o.parciais||[]),...(o.versoesEdicao||[])];
     validarDados({atividades:o.atividades,evidencias:o.evidencias,selos:o.selos,pendencias:o.pendencias,auditoria:o.auditoria,extras});
     const dec=(b,m)=>{try{return Uint8Array.from(atob(b||''),c=>c.charCodeAt(0))}catch(x){throw new Error(m)}};
     const bytes=new Map(),semConteudo=[];
@@ -1020,12 +1162,13 @@ function makeApp(store,now=()=>Date.now()){
     const d=new Set();
     for(const x of['activities','evidences'])for(const a of await store.all(x))d.add(a.diaRef);
     for(const s of await store.all('days'))d.add(s.day);
-    for(const c of await store.all('config'))if(/^(ausencia|envio|retrato)-/.test(String(c.id))&&c.dia)d.add(c.dia);
+    for(const c of await store.all('config'))if(/^(ausencia|envio|retrato|parcial)-/.test(String(c.id))&&c.dia)d.add(c.dia);
     return d;
   }
+  async function versoesDoDia(k){const o=[];for(const a of await listar(k))if(a.edicoes){const v=await store.get('config','versoes-'+a.id);if(v)o.push(v)}return o.length?o:undefined}
   async function dayRecord(k){
     const ev=(await store.all('evidences')).filter(e=>e.diaRef===k).sort(byTime);
-    return{dia:k,atividades:await listar(k),evidencias:ev.map(e=>{const{bytes,gravada,...m}=e;return{...m,arquivo:evPath(e)}}),ausencia:(await store.get('config','ausencia-'+k))||null,envio:(await store.get('config','envio-'+k))||null,anulacao:await opc('ausencia-anulada-'+k),retrato:await opc('retrato-'+k)};
+    return{dia:k,atividades:await listar(k),evidencias:ev.map(e=>{const{bytes,gravada,...m}=e;return{...m,arquivo:evPath(e)}}),ausencia:(await store.get('config','ausencia-'+k))||null,envio:(await store.get('config','envio-'+k))||null,anulacao:await opc('ausencia-anulada-'+k),retrato:await opc('retrato-'+k),parcial:await opc('parcial-'+k),versoes:await versoesDoDia(k)};
   }
   async function syncDay(k){
     const txt=canon(await dayRecord(k));
@@ -1136,7 +1279,7 @@ function makeApp(store,now=()=>Date.now()){
     for(const[dk,{handle:dh}] of mapa){
       let rec;try{rec=JSON.parse(await txt(dh,'registro.json'))}catch(e){r.problemas.push(dk+': registro.json ilegível');continue}
       atividades.push(...(rec.atividades||[]));
-      for(const x of[rec.ausencia,rec.envio,rec.anulacao,rec.retrato])if(x)extras.push(x);
+      for(const x of[rec.ausencia,rec.envio,rec.anulacao,rec.retrato,rec.parcial,...(rec.versoes||[])])if(x)extras.push(x);
       for(const m of rec.evidencias||[]){
         const{arquivo,...e}=m;let b=null;
         try{b=await u8(await evidenciaNaPasta(root,dh,m))}catch(x){r.problemas.push(m.id+': arquivo ausente')}
@@ -1172,12 +1315,13 @@ function makeApp(store,now=()=>Date.now()){
       pendenciasFotos:await Promise.all((await store.all('pendings')).flatMap(p=>(p.fotos||[]).map(f=>f.id)).map(async id=>{const r=await store.get('evidenceBytes',id);return r?{id,base64:b64(r.bytes)}:null})).then(a=>a.filter(Boolean)),
       ausencias:(await store.all('config')).filter(c=>String(c.id).startsWith('ausencia-')),
       envios:(await store.all('config')).filter(c=>String(c.id).startsWith('envio-')),
+      parciais:(await store.all('config')).filter(c=>String(c.id).startsWith('parcial-')),versoesEdicao:(await store.all('config')).filter(c=>String(c.id).startsWith('versoes-')),
       retratos:(await store.all('config')).filter(c=>String(c.id).startsWith('retrato-')),
       origemPendencias:(await store.get('config','origem-pend'))||null};
   }
   // Tudo que grava passa por uma fila única; as funções internas chamam umas às outras sem a fila, então não há impasse.
   const S=f=>(...a)=>travaOp(()=>f(...a));
-  const seguro=Object.fromEntries(Object.entries({setConfig,criar,editar,excluir,anexar,removerEv,iniciar,useDir,setDir,flush,restaurar,importarTudo,migrarEvidencias,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,importarPendencias,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,salvarRascunho,limparRascunho,copiarDiaAnterior,vincularPendencia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,editarLegenda}).map(([k,f])=>[k,S(f)]));
+  const seguro=Object.fromEntries(Object.entries({setConfig,criar,editar,excluir,anexar,removerEv,iniciar,useDir,setDir,flush,restaurar,importarTudo,migrarEvidencias,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,importarPendencias,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,salvarRascunho,limparRascunho,copiarDiaAnterior,vincularPendencia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,editarLegenda,fecharAte,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada}).map(([k,f])=>[k,S(f)]));
   // ---- Sugestões: textos já usados, do mais frequente ao menos; locais e pessoas para completar
   async function vocabulario(){
     const m=new Map(),loc=new Map(),pes=new Map(),soma=(x,v)=>{if(v)x.set(v,(x.get(v)||0)+1)};
@@ -1218,23 +1362,23 @@ function makeApp(store,now=()=>Date.now()){
     await salvarRotinas([...cfg.rotinas,{...r,id}]);return id;
   }
   // ---- Situação de cada dia (faixa da semana, calendário e indicadores)
-  const diaUtil=k=>{const d=new Date(k+'T12:00:00Z').getUTCDay();return d>0&&d<6};
   async function lerSituacoes(){
-    const n=new Map(),fechados=new Set((await store.all('days')).map(d=>d.day)),enviados=new Set(),aus=new Map(),anul=new Set();
+    const n=new Map(),fechados=new Set((await store.all('days')).map(d=>d.day)),enviados=new Set(),aus=new Map(),anul=new Set(),par=new Map(),cfg=await getConfig();
     for(const a of await store.all('activities'))n.set(a.diaRef,(n.get(a.diaRef)||0)+1);
     for(const x of await store.all('config')){
       const id=String(x.id);
       if(id.startsWith('envio-'))enviados.add(x.dia);
       else if(id.startsWith('ausencia-anulada-'))anul.add(x.dia);
       else if(id.startsWith('ausencia-'))aus.set(x.dia,x.motivo);
+      else if(id.startsWith('parcial-'))par.set(x.dia,x);
     }
-    const hoje=dayKey(now());
+    const hoje=dayKey(now()),inicio=[...n.keys(),...aus.keys()].sort()[0];
     const de=k=>{
-      const q=n.get(k)||0,f=fechados.has(k),motivo=aus.get(k)||null;
-      const sit=motivo&&!q?'ausente':enviados.has(k)?'enviado':f?'fechado':q?'aberto':k>hoje?'futuro':'vazio';
-      return{dia:k,n:q,sit,motivo,corrigida:anul.has(k),util:diaUtil(k),atraso:sit==='aberto'&&k<hoje};
+      const q=n.get(k)||0,f=fechados.has(k),prev=!q&&!f&&!aus.get(k)?cfg.agenda[k]:null,motivo=aus.get(k)||prev||null,fer=feriado(k),util=!!jornadaPara(k,cfg)&&!fer&&!!inicio&&k>=inicio,justificativa=cfg.justificativas[k]||null;
+      const sit=prev?'previsto':motivo&&!q?'ausente':enviados.has(k)?'enviado':f?'fechado':q?'aberto':k>hoje?'futuro':'vazio';
+      return{dia:k,n:q,sit,motivo,corrigida:anul.has(k),util,feriado:fer,parcial:par.get(k)||null,justificativa,atraso:(sit==='aberto'||sit==='previsto')&&k<hoje};
     };
-    return{de,comRegistro:[...new Set([...n.keys(),...aus.keys()])].sort(),hoje};
+    return{de,comRegistro:[...new Set([...n.keys(),...aus.keys(),...Object.keys(cfg.agenda)])].sort(),hoje};
   }
   async function situacaoDias(ini,fim){
     const s=await lerSituacoes(),out=[];
@@ -1246,7 +1390,8 @@ function makeApp(store,now=()=>Date.now()){
     const s=await lerSituacoes(),l=s.comRegistro.map(s.de);
     return{abertos:l.filter(x=>x.atraso).map(x=>x.dia),naoEnviados:l.filter(x=>x.sit==='fechado'&&x.n&&x.dia<s.hoje).map(x=>x.dia)};
   }
-  return{store,log,audit,getConfig,setConfig,FORMATOS,tipoDe,tamTxt,miniatura,guardarMiniatura,conteudo,editarLegenda,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
+  const versoes=async id=>((await store.get('config','versoes-'+id))||{lista:[]}).lista;
+  return{store,log,audit,getConfig,setConfig,AUS,feriado,motivoPublico,planoFechamento,fecharAte,prazoDesfazer,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,versoes,FORMATOS,tipoDe,tamTxt,miniatura,guardarMiniatura,conteudo,editarLegenda,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
     anexar,removerEv,evDe,iniciar,useDir,setDir,flush,status,verificarPasta,restaurar,exportarTudo,importarTudo,vazio,painel,painelHtml,migrarEvidencias,diagnosticarPasta,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,ultimoBackup,buscarTudo,envioDoDia,importarPendencias,pendencias,pendenciasTodas,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,registroDoDia,emailDoDia,dossie,diasAbertos,itensDoDia,ultimoSelado,atividadesDiaAnterior,verificarSelos,buscar,indicadores,exportarCsv,relatorioHtml,auditoria,getRascunho,salvarRascunho,limparRascunho,resumoSelo,copiarDiaAnterior,documentosAbertos,vincularPendencia,...seguro};
 }
 return{sha256,canon,dayKey,weekday,brDate,sealOf,verifyChain,auditEntry,verifyAudit,memStore,idbStore,makeApp,DEF,VERSAO_APP};

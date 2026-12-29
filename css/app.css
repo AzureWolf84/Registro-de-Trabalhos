@@ -157,3 +157,6 @@ nav button,.curto nav button{flex:1;min-width:0;flex-direction:column;justify-co
 .legs{max-height:46vh;overflow-y:auto;margin-top:10px}
 dialog.ver{width:min(1080px,calc(100vw - 24px));max-height:calc(100vh - 24px)}.ver-c{padding:16px 18px;display:flex;flex-direction:column;max-height:calc(100vh - 24px)}.ver-t{display:flex;gap:12px;justify-content:space-between;align-items:flex-start}.ver-t .redondo{font-size:24px}
 .ver-m{flex:1;min-height:180px;overflow:auto;background:var(--cd2);border-radius:8px;margin-top:10px;text-align:center}.ver-m img,.ver-m video{max-width:100%;max-height:68vh;display:block;margin:auto}.ver-m canvas{max-width:100%;height:auto;display:block;margin:0 auto 12px}.sem-visao{padding:40px 16px}
+.fer{color:var(--ac)}.dia.previsto{border-style:dashed}.dia.previsto .s{color:var(--ac)}
+.parc{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,rgba(213,227,245,.3) 0 3px,transparent 3px 9px)}.leg i.parc-l{background:repeating-linear-gradient(135deg,#d5e3f5 0 2px,transparent 2px 5px)}
+.jor{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:0 10px}

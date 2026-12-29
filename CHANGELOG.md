@@ -1,5 +1,14 @@
 # Histórico de versões
 
+## 1.10.0 (2026-12-28)
+- Fechamento pode ser desfeito por 10 minutos, antes de marcar o envio. O log guarda o fechamento e a reabertura.
+- Dias esquecidos são fechados em ordem, num só passo, com justificativa para dias de trabalho sem registro.
+- Férias e outras ausências por período, inclusive futuras; ausência parcial em dia com atividades; dez motivos.
+- Motivos de saúde aparecem no e-mail e no dossiê só como ausência justificada.
+- Feriados nacionais, do estado de São Paulo e de Santos no calendário, como sugestão.
+- Jornada por dia da semana, com data de início, e ajuste para um dia só. Lembrete 15 minutos antes da saída.
+- Retificação exige motivo. Cada edição guarda a versão anterior completa.
+
 ## 1.9.0 (2026-12-28)
 - Evidência guardada no arquivo original, sem recompressão, com miniatura, legenda obrigatória e data da câmera.
 - Fotos, PDF, Word, Excel, CSV, e-mails (.msg, .eml) e vídeos, sem limite de tamanho e com aviso.

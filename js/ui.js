@@ -23,7 +23,7 @@ function perguntar({titulo,texto='',ok='Confirmar',perigo=false,campos=[]}){
   return new Promise(res=>{
     const d=document.createElement('dialog');d.className='dlg';d.setAttribute('aria-labelledby','dlg-t');
     d.innerHTML='<form method="dialog"><h3 id="dlg-t">'+esc(titulo)+'</h3>'+(texto?'<p>'+esc(texto)+'</p>':'')
-      +campos.map((c,i)=>'<label for="dlg-c'+i+'">'+esc(c.rotulo)+'</label>'+(c.opcoes?'<select id="dlg-c'+i+'">'+c.opcoes.map(o=>'<option>'+esc(o)+'</option>').join('')+'</select>':'<input id="dlg-c'+i+'" value="'+esc(c.valor||'')+'"'+(c.obrigatorio?' required':'')+'>')).join('')
+      +campos.map((c,i)=>'<label for="dlg-c'+i+'">'+esc(c.rotulo)+'</label>'+(c.opcoes?'<select id="dlg-c'+i+'">'+c.opcoes.map(o=>'<option'+(o===c.valor?' selected':'')+'>'+esc(o)+'</option>').join('')+'</select>':'<input id="dlg-c'+i+'" type="'+(c.tipo||'text')+'" value="'+esc(c.valor||'')+'"'+(c.min?' min="'+c.min+'"':'')+(c.dica?' placeholder="'+esc(c.dica)+'"':'')+(c.obrigatorio?' required':'')+'>')).join('')
       +'<div class="row"><button type="button" class="sec">Cancelar</button><button type="submit" class="'+(perigo?'per':'')+'">'+esc(ok)+'</button></div></form>';
     let r=null;
     d.querySelector('.sec').onclick=()=>d.close();
@@ -78,7 +78,7 @@ function painelCopia(c){
   return '<div class="card"><b>Copiar do dia anterior ('+RT.brDate(c.origem)+')</b><p class="mut">Marque as atividades que quer copiar para o dia selecionado.</p><div>'
     +(c.atividades.map(a=>'<label class="copia-item"><input type="checkbox" data-cp="'+a.id+'" checked style="width:auto"> <span class="h">'+esc(a.hora)+'</span> '+esc(a.categoria)+' · '+esc(a.texto)+(a.docsTxt.length?' ['+esc(a.docsTxt.join(', '))+']':'')+'</label>').join('')||'<p class="mut">Nada a copiar.</p>')
     +'</div><div class="row"><button id="cpOk">Copiar selecionadas</button><button id="cpNo" data-t="x">Cancelar</button></div></div>';
-}const AUS=['Feriado','Folga','Férias','Outro'];
+}const AUS=app.AUS;
 
 const hm=iso=>new Date(iso).toLocaleTimeString('pt-BR',{timeZone:'America/Sao_Paulo',hour:'2-digit',minute:'2-digit'});
 let dia=RT.dayKey(Date.now()),edit=null,alvo=null,hojeVisto=dia;
@@ -92,10 +92,27 @@ async function gravarRascunho(){
 const largarEdicao=()=>{edit=null;editBuf=null};
 let snapAtual=null,voc=null;
 async function confirmarSelagem(k){
-  const rs=await app.resumoSelo(k);
-  const sim=await perguntar({titulo:'Fechar '+RT.brDate(k)+'?',ok:'Fechar o dia',texto:'Atividades: '+rs.atividades+'\nEvidências: '+rs.evidencias+'\nBaixas do dia: '+rs.baixas+(rs.avisos.length?'\n\nAtenção:\n- '+rs.avisos.join('\n- '):'')+'\n\nDepois de fechado, o dia só aceita retificação.'});
-  if(!sim)return false;
-  await app.selar(k);avisar('Dia '+RT.brDate(k)+' fechado.');return true;
+  const p=await app.planoFechamento(k),rs=await app.resumoSelo(k),curto=d=>RT.brDate(d).slice(0,5)+', '+RT.weekday(d).toLowerCase();
+  if(!p.dias.length||p.dias[p.dias.length-1].dia!==k)throw new Error('Registre uma atividade ou a ausência antes de fechar.');
+  const antes=p.dias.slice(0,-1),x=p.dias[p.dias.length-1];
+  const txt=(antes.length?'Estes dias anteriores ficaram abertos e serão fechados junto, em ordem:\n'+(antes.length>12?'- '+antes.length+' dias, de '+curto(antes[0].dia)+' a '+curto(antes[antes.length-1].dia):antes.map(d=>'- '+curto(d.dia)+': '+(d.motivo||d.atividades+' atividade(s)')).join('\n'))+'\n\n':'')
+    +(x.motivo?RT.brDate(k)+': '+x.motivo:(antes.length?'Dia '+RT.brDate(k)+'\n':'')+'Atividades: '+rs.atividades+'\nEvidências: '+rs.evidencias+(rs.baixas?'\nBaixas do dia: '+rs.baixas:''))+(rs.avisos.length?'\n\nAtenção:\n- '+rs.avisos.join('\n- '):'')
+    +'\n\nVocê pode desfazer por 10 minutos, enquanto não marcar o envio. Depois, só retificação.'
+    +(p.vazios.length?'\n\nDias de trabalho sem registro'+(p.vazios.length>10?' (os 10 últimos de '+p.vazios.length+'; os demais ficam no Calendário)':'')+'. Escreva a justificativa ou deixe para depois:':'');
+  const r=await perguntar({titulo:antes.length?'Fechar '+p.dias.length+' dias?':'Fechar '+RT.brDate(k)+'?',ok:antes.length?'Fechar '+p.dias.length+' dias':'Fechar o dia',texto:txt,campos:p.vazios.slice(-10).map(d=>({id:d,rotulo:curto(d)}))});
+  if(!r)return false;
+  const f=await app.fecharAte(k,r===true?{}:r);cfg=await app.getConfig();
+  avisar(f.length>1?f.length+' dias fechados.':'Dia '+RT.brDate(k)+' fechado.',false,{rotulo:'Desfazer',fn:()=>desfazerFecho(k)});return true;
+}
+async function desfazerFecho(k){
+  try{const d=await app.desfazerFechamento(k);cfg=await app.getConfig();avisar(d.length>1?d.length+' dias reabertos.':'Dia '+RT.brDate(k)+' reaberto.');await re(atual)}catch(e){avisar(e.message,true)}
+}
+// Janela de período: férias, folgas e outras ausências, inclusive futuras.
+async function marcarPeriodo(){
+  const h=RT.dayKey(Date.now()),v=await perguntar({titulo:'Marcar ausência por período',ok:'Marcar',texto:'Os dias ficam previstos e só viram ausência quando você fechar. Feriados e dias sem jornada são pulados.',campos:[{id:'m',rotulo:'Motivo',opcoes:AUS,valor:'Férias'},{id:'de',rotulo:'Primeiro dia',tipo:'date',valor:h,obrigatorio:true},{id:'ate',rotulo:'Último dia',tipo:'date',valor:h,obrigatorio:true},{id:'t',rotulo:'Quais dias',opcoes:['Só dias de trabalho','Todos os dias do período']}]});
+  if(!v)return;
+  const r=await app.preverAusencia(v.de,v.ate,v.m,v.t.startsWith('Todos'));cfg=await app.getConfig();
+  avisar(r.dias.length+' dia(s) marcados como '+v.m+'.'+(r.fora.length?' Pulados por já terem registro: '+r.fora.length+'.':''));await re(atual);
 }
 // ---- Evidências: preparo, legenda, miniaturas, visualização
 const ACEITA=Object.keys(app.FORMATOS).map(x=>'.'+x).join(',');
@@ -289,11 +306,12 @@ const diaSem=k=>new Date(k+'T12:00:00Z').getUTCDay();
 // Janela de 7 dias que termina no máximo hoje; só anda quando o dia escolhido sai dela.
 let semFim=null;
 const janela=(k,h)=>{if(!semFim||semFim>h||k>semFim||k<somaDias(semFim,-6))semFim=somaDias(k,3)>h?h:somaDias(k,3);return somaDias(semFim,-6)};
-const SIT={enviado:'enviado',fechado:'fechado',aberto:'aberto',ausente:'ausente',vazio:'sem registro',futuro:''};
+const SIT={enviado:'enviado',fechado:'fechado',aberto:'aberto',ausente:'ausente',vazio:'sem registro',previsto:'previsto',futuro:''};
 const ST={'Concluída':'','Em andamento':' and','Aguardando':' agu'};
 const cartaoDia=(s,hoje,curto)=>{
-  const extra=s.sit==='ausente'?s.motivo+(s.corrigida?', corrigida':''):SIT[s.sit]+(s.atraso?', atrasado':'');
-  return `<button type="button" class="dia ${s.sit}${s.atraso?' atraso':''}${s.dia===hoje?' hj':''}" data-dia="${s.dia}" aria-pressed="${s.dia===dia}"${s.dia>hoje?' disabled':''} aria-label="${RT.weekday(s.dia)}, ${RT.brDate(s.dia)}${s.dia===hoje?', hoje':''}${extra?', '+esc(extra):''}, ${s.n} atividade(s)">${curto?`<small>${DOW[diaSem(s.dia)]}</small>`:''}<b>${+s.dia.slice(8)}</b><span class="s">${s.sit==='vazio'?(s.util?'<span class="larg">sem registro</span><span class="cel">vazio</span>':''):SIT[s.sit]}</span>${s.n?`<small class="larg">${s.n} ${s.n===1?'atividade':'atividades'}</small>`:''}</button>`;
+  const extra=[s.sit==='ausente'||s.sit==='previsto'?(s.sit==='previsto'?'previsto: ':'')+s.motivo+(s.corrigida?', corrigida':''):s.sit==='vazio'&&!s.util?'':SIT[s.sit]+(s.atraso?', atrasado':''),s.feriado&&'feriado: '+s.feriado,s.justificativa&&'justificado: '+s.justificativa.texto,s.parcial&&'ausência parcial'].filter(Boolean).join(', ');
+  const rot=s.sit==='vazio'?(s.feriado?'<span class="fer">feriado</span>':s.justificativa?'justificado':s.util?'<span class="larg">sem registro</span><span class="cel">vazio</span>':''):s.sit==='futuro'?(s.feriado?'<span class="fer">feriado</span>':''):SIT[s.sit];
+  return `<button type="button" title="${esc(extra)}" class="dia ${s.sit}${s.atraso?' atraso':''}${s.dia===hoje?' hj':''}" data-dia="${s.dia}" aria-pressed="${s.dia===dia}"${s.dia>hoje?' disabled':''} aria-label="${RT.weekday(s.dia)}, ${RT.brDate(s.dia)}${s.dia===hoje?', hoje':''}${extra?', '+esc(extra):''}, ${s.n} atividade(s)">${curto?`<small>${DOW[diaSem(s.dia)]}</small>`:''}<b>${+s.dia.slice(8)}</b><span class="s">${rot}</span>${s.n?`<small class="larg">${s.n} ${s.n===1?'atividade':'atividades'}</small>`:!curto&&(s.feriado||(s.sit==='ausente'||s.sit==='previsto')&&s.motivo)?`<small class="larg">${esc(s.feriado||s.motivo)}</small>`:''}</button>`;
 };
 const ligarDias=(m,destino)=>m.querySelectorAll('[data-dia]').forEach(b=>{if(b.classList.contains('dia'))b.onclick=async()=>{await gravarRascunho();dia=b.dataset.dia;copiaSel=null;largarEdicao();go(destino)}});
 const minutos=iso=>{const[h,mi]=hm(iso).split(':');return h*60+ +mi};
@@ -301,18 +319,19 @@ const faixa=j=>{const r=/^(\d\d)(?::(\d\d))?x(\d\d)(?::(\d\d))?$/.exec(j);return
 const f2=t=>String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0');
 const min2=h=>h.slice(0,2)*60+ +h.slice(3);
 // Pátio do dia: cada atividade é um contêiner no horário em que foi feita; a largura acompanha a duração (mínimo de meia hora).
-function patio(lst,jornada,ehHoje){
+function patio(lst,jornada,ehHoje,parc){
   let[a,b]=faixa(jornada);const ag=ehHoje?minutos(new Date().toISOString()):null;
   const ms=lst.map(x=>({x,h:app.horaDe(x)})).filter(o=>o.h).map(o=>({x:o.x,t:min2(o.h),d:Math.max(30,o.x.duracao||0)})).sort((p,q)=>p.t-q.t||q.d-p.d);
+  if(parc){a=Math.min(a,min2(parc.de));b=Math.max(b,min2(parc.ate))}
   for(const o of ms){a=Math.min(a,o.t);b=Math.max(b,Math.min(1440,o.t+o.d))}
   a=Math.floor(a/60)*60;b=Math.ceil(b/60)*60;
   const n=(b-a)/30,pct=t=>((t-a)/(b-a)*100).toFixed(2),fim=[],cheio=[];
   // Cada contêiner desce até a primeira pilha livre no horário; acima de seis, a sobra vira um número.
   for(const o of ms){let l=fim.findIndex(f=>f<=o.t);if(l<0){if(fim.length<6){l=fim.length;fim.push(0)}else{cheio.push(o);continue}}fim[l]=o.t+o.d;o.l=l}
   const pos=ag!==null&&ag>=a&&ag<=b?pct(ag):null,fora=lst.length-ms.length,ESt=['Concluída','Em andamento','Aguardando'],leg=[['','Concluída'],['#fff','Em andamento'],['#ffd29b','Aguardando']].filter((_,i)=>lst.some(x=>x.status===ESt[i]));
-  return `<div class="trilha" role="img" aria-label="${ms.length?ms.length+' atividade(s) entre '+f2(ms[0].t)+' e '+f2(ms[ms.length-1].t):'Nenhuma atividade na jornada'}">${'<div class="vaga"></div>'.repeat(n)}${ms.filter(o=>o.l!==undefined).map(o=>`<div class="cont${ST[o.x.status]||''}" style="left:${pct(o.t)}%;width:calc(${(Math.min(o.d,b-o.t)/(b-a)*100).toFixed(2)}% - 2px);bottom:${o.l*13+2}px" title="${esc((app.periodo(o.x)||f2(o.t))+' '+o.x.texto.slice(0,80))}"></div>`).join('')}${cheio.length?`<i class="sobra" style="left:${pct(cheio[0].t)}%">+${cheio.length}</i>`:''}${pos!==null?`<div class="agora" style="left:${pos}%" title="Agora"></div>`:''}</div>
+  return `<div class="trilha" role="img" aria-label="${ms.length?ms.length+' atividade(s) entre '+f2(ms[0].t)+' e '+f2(ms[ms.length-1].t):'Nenhuma atividade na jornada'}">${'<div class="vaga"></div>'.repeat(n)}${parc?`<div class="parc" style="left:${pct(Math.max(a,min2(parc.de)))}%;width:${((Math.min(b,min2(parc.ate))-Math.max(a,min2(parc.de)))/(b-a)*100).toFixed(2)}%" title="Ausência parcial: ${esc(parc.motivo)}, ${parc.de} às ${parc.ate}"></div>`:''}${ms.filter(o=>o.l!==undefined).map(o=>`<div class="cont${ST[o.x.status]||''}" style="left:${pct(o.t)}%;width:calc(${(Math.min(o.d,b-o.t)/(b-a)*100).toFixed(2)}% - 2px);bottom:${o.l*13+2}px" title="${esc((app.periodo(o.x)||f2(o.t))+' '+o.x.texto.slice(0,80))}"></div>`).join('')}${cheio.length?`<i class="sobra" style="left:${pct(cheio[0].t)}%">+${cheio.length}</i>`:''}${pos!==null?`<div class="agora" style="left:${pos}%" title="Agora"></div>`:''}</div>
   <div class="horas" aria-hidden="true">${Array.from({length:n},(_,i)=>'<span>'+(i%2?'':String((a+i*30)/60).padStart(2,'0')+'h')+'</span>').join('')}</div>
-  <p class="leg">${leg.length>1?leg.map(([c,t])=>`<span><i${c?` style="background:${c}"`:''}></i>${t}</span>`).join(''):''}${pos!==null?'<span><i style="background:var(--lar);width:3px;height:13px;vertical-align:-2px"></i>Agora</span>':''}${fora?`<span>${fora} sem hora de execução, fora da faixa</span>`:''}</p>`;
+  <p class="leg">${leg.length>1?leg.map(([c,t])=>`<span><i${c?` style="background:${c}"`:''}></i>${t}</span>`).join(''):''}${pos!==null?'<span><i style="background:var(--lar);width:3px;height:13px;vertical-align:-2px"></i>Agora</span>':''}${parc?`<span><i class="parc-l"></i>Ausência parcial: ${esc(parc.motivo)}</span>`:''}${fora?`<span>${fora} sem hora de execução, fora da faixa</span>`:''}</p>`;
 }
 const ARTE='<svg class="arte" viewBox="0 0 620 200" aria-hidden="true" preserveAspectRatio="xMaxYMax meet"><g fill="none" stroke="#1a4a84" stroke-width="5" stroke-linejoin="round"><path d="M250 200V92h70v108M250 150h70M250 92l35-52 35 52M285 40v52M150 92h270M285 40L160 92M285 40l130 52"/><path d="M450 200V70h80v130M450 138h80M450 70l40-58 40 58M490 12v58M340 70h290M490 12L352 70M490 12l138 58"/></g><path stroke="#1a4a84" stroke-width="2.5" d="M196 92v36M388 70v30"/><path fill="#1a4a84" d="M176 128h40v18h-40zM368 100h40v18h-40z"/></svg>';
 const ligarPatio=m=>{
@@ -370,12 +389,16 @@ V.hoje=async m=>{
   const retBy={};(await store.all('activities')).forEach(x=>{if(x.retificaId)retBy[x.retificaId]=x.id});
   const ausDia=await store.get('config','ausencia-'+dia),anuladaDia=await store.get('config','ausencia-anulada-'+dia),envio=await store.get('config','envio-'+dia);
   const ub=await app.ultimoBackup(),diasB=ub?(Date.now()-Date.parse(ub))/864e5:null,docsAb=await app.documentosAbertos(),pend=await app.pendencias(),atras=await app.diasPendentes();
+  const parc=await store.get('config','parcial-'+dia),prazo=sealed?await app.prazoDesfazer(dia):null,fer=app.feriado(dia),prevista=!lst.length&&!sealed&&!ausDia?(cfg.agenda||{})[dia]:null;
   const venc=pend.filter(p=>p.prazo&&p.prazo<hoje),ini=janela(dia,hoje),sem=await app.situacaoDias(ini,somaDias(ini,6)),jor=app.jornadaPara(dia,cfg);
   const nAtr=atras.abertos.length+atras.naoEnviados.length,AL=[];
   const al=(cls,txt,bt='')=>AL.push(`<li class="${cls}"><span>${txt}</span>${bt}</li>`);
   if(modoSeguro)al('bad','<b>Modo seguro:</b> nada é gravado permanentemente nesta sessão.');
   if(ausDia&&lst.length)al('bad','Este dia tem atividades e também está marcado como ausência.','<button class="b" id="bauRem">Remover ausência</button>');
   if(alertaPasta.length)al('bad','A pasta de backup diverge do registro: '+esc(alertaPasta.map(x=>x.dia+' '+x.problema).join('; ')));
+  if(prevista)al('','Ausência prevista neste dia: <b>'+esc(prevista)+'</b>. Registrar uma atividade retira a previsão.','<button class="b sec" id="bprev">Retirar previsão</button>');
+  else if(fer&&!lst.length&&!sealed&&!ausDia)al('',(dia===hoje?'Hoje é feriado: ':'Feriado: ')+'<b>'+esc(fer)+'</b>.','<button class="b sec" id="bfer">Marcar feriado</button>');
+  if(dia===hoje&&!sealed&&lst.length&&perto(jor))al('wa','O expediente termina às '+f2(faixa(jor)[1])+'. Feche o dia e envie o e-mail.');
   if(atras.abertos.length)al('wa',(atras.abertos.length===1?'Falta fechar o dia ':'Falta fechar '+atras.abertos.length+' dias, a começar por ')+RT.brDate(atras.abertos[0])+'.',atras.abertos[0]!==dia?`<button class="b sec" data-abrir="${atras.abertos[0]}">Abrir esse dia</button>`:'');
   if(precisaAutorizar)al('wa','A pasta de backup precisa ser autorizada neste computador.','<button class="b" id="bauth">Autorizar pasta</button>');
   else if(!s.pasta&&window.showDirectoryPicker)al('','A pasta de backup ainda não foi escolhida neste aparelho.','<button class="b sec" data-ir="int">Escolher pasta</button>');
@@ -384,9 +407,9 @@ V.hoje=async m=>{
   if(diasB===null||diasB>7)al('',(diasB===null?'Nenhum arquivo de backup foi gerado ainda.':'O último arquivo de backup tem '+Math.floor(diasB)+' dias.'),'<button class="b sec" data-ir="int">Fazer backup</button>');
   const ind=(n,t,ir,mau)=>`<button type="button" data-ir="${ir}"${mau&&n?' class="alerta"':''}><b>${n}</b><span>${t}</span></button>`;
   const[,mm,dd]=dia.split('-');
-  m.innerHTML=`<section class="patio">${ARTE}<div class="p-topo"><div><h2>${RT.weekday(dia)}, ${+dd} de ${MES[mm-1]}</h2><p><span class="situ${sealed?' fechado':''}">${ausDia&&!lst.length?'Ausência: '+esc(ausDia.motivo)+(anuladaDia?' (corrigida)':''):envio?'Fechado e enviado':sealed?'Fechado, falta enviar':dia===hoje?'Dia aberto':'Dia passado, ainda aberto'}</span>Jornada ${esc(jor.replace('x',' às '))}</p></div>
-  <div class="p-acoes">${sealed?`<button class="b pri" data-ir="email">${envio?'Ver e-mail':'Preparar e-mail'}</button>`:'<button class="b pri" id="bsel">Fechar o dia</button><button class="b sec" id="bcp">Copiar do dia anterior</button>'}<details class="mais"><summary class="b sec">Mais</summary><div class="lista-mais"><button id="bem">E-mail e dossiê deste dia</button>${!lst.length&&!sealed&&!ausDia?'<button id="bau">Marcar ausência</button>':''}${!lst.length&&!sealed&&ausDia?'<button id="bauRem">Remover ausência</button>':''}${ausDia&&sealed&&!anuladaDia?'<button id="bcorr">Corrigir ausência</button>':''}<button id="bjson">Baixar registro do dia (JSON)</button><button id="bcar">Carregar registro de um dia (JSON)</button></div></details></div></div>
-  ${patio(lst,jor,dia===hoje)}</section><input type="file" id="fdia" accept=".json,application/json" aria-label="Arquivo do registro do dia" hidden>
+  m.innerHTML=`<section class="patio">${ARTE}<div class="p-topo"><div><h2>${RT.weekday(dia)}, ${+dd} de ${MES[mm-1]}</h2><p><span class="situ${sealed?' fechado':''}">${ausDia&&!lst.length?'Ausência: '+esc(ausDia.motivo)+(anuladaDia?' (corrigida)':''):envio?'Fechado e enviado':sealed?'Fechado, falta enviar':dia===hoje?'Dia aberto':'Dia passado, ainda aberto'}</span>${jor?'Jornada '+esc(jor.replace('x',' às ')):'Sem jornada neste dia'}${fer?', feriado: '+esc(fer):''}</p></div>
+  <div class="p-acoes">${sealed?`<button class="b pri" data-ir="email">${envio?'Ver e-mail':'Preparar e-mail'}</button>${prazo?`<button class="b sec" id="bdes">Desfazer fechamento (até ${hm(prazo.fim)})</button>`:''}`:'<button class="b pri" id="bsel">Fechar o dia</button><button class="b sec" id="bcp">Copiar do dia anterior</button>'}<details class="mais"><summary class="b sec">Mais</summary><div class="lista-mais"><button id="bem">E-mail e dossiê deste dia</button>${!lst.length&&!sealed&&!ausDia?'<button id="bau">Marcar ausência</button>':''}${!lst.length&&!sealed&&ausDia?'<button id="bauRem">Remover ausência</button>':''}${ausDia&&sealed&&!anuladaDia?'<button id="bcorr">Corrigir ausência</button>':''}${!sealed&&!ausDia?`<button id="bpar">${parc?'Retirar ausência parcial':'Ausência parcial, com atividades'}</button><button id="bjor">Ajustar a jornada deste dia</button>`:''}<button id="bjson">Baixar registro do dia (JSON)</button><button id="bcar">Carregar registro de um dia (JSON)</button></div></details></div></div>
+  ${patio(lst,jor,dia===hoje,parc)}</section><input type="file" id="fdia" accept=".json,application/json" aria-label="Arquivo do registro do dia" hidden>
   <div class="semana"><button class="redondo" id="sAnt" aria-label="7 dias antes">${ic('esq')}</button><div class="dias">${sem.map(x=>cartaoDia(x,hoje,true)).join('')}</div><button class="redondo" id="sProx" aria-label="7 dias depois"${semFim>=hoje?' disabled':''}>${ic('dir')}</button></div>
   ${AL.length?'<ul class="alertas">'+AL.join('')+'</ul>':''}${copiaSel?painelCopia(copiaSel):''}
   <div class="colunas-hoje"><div>
@@ -395,12 +418,13 @@ V.hoje=async m=>{
   <div class="docs-l"><div><label for="dt">Documento</label>${sel('dt',cfg.tiposDoc,v.docTipo,'Tipo de documento')}</div><div><label for="dn">Número</label><input id="dn" value="${esc(v.docNum)}" autocomplete="off"></div><button type="button" class="b sec" id="dmais">Mais um documento</button></div><div id="dchips" class="chips"></div>
   <details class="det"${comDet?' open':''}><summary class="leve">Local, pessoas, prioridade e observação interna</summary><div class="campos tres"><div><label for="lo">Local ou setor</label><input id="lo" list="l-lo" maxlength="80" value="${esc(v.local||'')}"></div><div><label for="pe">Pessoas envolvidas</label><input id="pe" list="l-pe" maxlength="200" value="${esc(v.pessoas||'')}"></div><div><label for="pr">Prioridade</label>${sel('pr',app.PRIOR,v.prioridade||'Normal','Prioridade')}</div></div>
   <label for="ob">Observação interna <span class="mut nao">só para você, nunca vai no e-mail nem no dossiê</span></label><textarea id="ob" rows="2">${esc(v.obs||'')}</textarea><datalist id="l-lo">${voc.locais.map(x=>`<option value="${esc(x)}">`).join('')}</datalist><datalist id="l-pe">${voc.pessoas.map(x=>`<option value="${esc(x)}">`).join('')}</datalist></details>
+  ${edit&&sealed?`<label for="mr">Motivo da retificação</label><input id="mr" maxlength="300" value="${esc(v.motivoRet||'')}">`:''}
   <div class="anexar"><b>Evidências</b><button type="button" class="b sec" id="aq">Escolher arquivo</button><button type="button" class="b sec toque" id="cam">Câmera</button><span class="mut so-teclado">ou arraste para cá, ou cole com Ctrl+V</span></div><div id="fila"></div><input type="file" id="fq" aria-label="Arquivos de evidência" accept="${ACEITA}" multiple hidden><input type="file" id="fcam" aria-label="Foto da câmera" accept="image/*" capture="environment" hidden>
   <div class="row"><button id="bg" class="pri">${edit?(sealed?'Registrar retificação':'Salvar alteração'):(dia===hoje?'Registrar':'Registrar em '+RT.brDate(dia)+' (retroativo)')}</button>${edit?'<button id="bc" class="sec">Cancelar</button>':''}${ditadoLigado()?'<button type="button" class="sec" id="mic" aria-pressed="false">Ditar</button>':''}<button type="button" class="sec" id="cop">Copiar para revisar no Copilot</button><span id="rs" class="mut"><span class="so-teclado">Ctrl+Enter registra</span></span></div>
   ${edit||!cfg.atalhos.length?'':'<div class="atalhos" aria-label="Atalhos">'+cfg.atalhos.map(t=>`<button data-t="${t.id}">${esc(t.texto.replace(/\.$/,''))}</button>`).join('')+'</div>'}${edit?'':maisUsadas()}</section>`:'<p class="card mut">Este dia está fechado. Para corrigir uma atividade, use Retificar.</p>'}<p id="hm" class="bad" role="alert"></p>
   ${rot.length?`<section class="card"><h3 class="tit">${dia===hoje?'Rotinas de hoje':'Rotinas deste dia'}</h3><p class="mut">Só entram no registro quando você confirma.</p>${rot.map(r=>`<div class="rot"><span>${esc(r.texto)}<br><span class="mut">${esc(r.categoria)}</span></span><span class="acoes"><button data-rs="${esc(r.id)}">Fiz</button><button data-rn="${esc(r.id)}">Hoje não</button></span></div>`).join('')}</section>`:''}
   <section class="card"><h3 class="tit">${lst.length?lst.length+(lst.length===1?' atividade':' atividades'):'Nenhuma atividade ainda'}</h3>
-  <div class="linha-tempo">${lst.map(a=>`<article class="ev"${sealed?'':` data-at="${a.id}"`}><div class="hora h">${app.horaDe(a)||'—'}</div><div class="no${ST[a.status]||''}"></div><div><div class="txt pre">${esc(a.texto)}</div><div class="meta">${esc(a.categoria)}, ${esc(a.status.toLowerCase())}${app.docsTxt(a).length?`, <b>${esc(app.docsTxt(a).join(', '))}</b>`:''}${a.horaExec&&a.duracao?`, ${esc(app.periodo(a))}`:''}</div>${app.complemento(a)?`<div class="meta">${esc(app.complemento(a))}</div>`:''}${a.obs?`<div class="obs pre"><b>Observação interna:</b> ${esc(a.obs)}</div>`:''}${a.retroativo?`<div class="wa meta">Registrada depois, em ${esc(dh(a.criadoEm).slice(0,10))}</div>`:a.horaExec&&a.horaExec!==hm(a.criadoEm)?`<div class="meta">Registrada às ${hm(a.criadoEm)}</div>`:''}${retBy[a.id]?'<div class="wa meta">Retificada</div>':''}${a.retificaId?'<div class="meta">Retificação de registro fechado</div>':''}${evm[a.id].length?'<div class="evis">'+evm[a.id].map(e=>`<figure class="evi"><button type="button" class="mini-b" data-ve="${e.id}" aria-label="Ver ${esc(e.legenda||e.nome)}"><span data-th="${e.id}"><span class="tipo">${esc(sigla(e.nome))}</span></span></button><figcaption>${esc(e.legenda||e.nome)}${sealed?'':` <a href="#" data-r="${e.id}" aria-label="Remover ${esc(e.legenda||e.nome)}">remover</a>`}</figcaption></figure>`).join('')+'</div>':''}<div class="acoes">${sealed?`<button data-e="${a.id}">Retificar</button>`:`<button data-e="${a.id}">Editar</button><button data-a="${a.id}">Anexar</button>${a.rotinaId?'':`<button data-rt="${a.id}">Repetir</button>`}<button data-x="${a.id}">Excluir</button>`}</div></div></article>`).join('')||`<p class="mut">${sealed?'Nada foi registrado neste dia.':'Escreva acima ou use um atalho. Ela aparece aqui e no pátio.'}</p>`}</div>
+  <div class="linha-tempo">${lst.map(a=>`<article class="ev"${sealed?'':` data-at="${a.id}"`}><div class="hora h">${app.horaDe(a)||'—'}</div><div class="no${ST[a.status]||''}"></div><div><div class="txt pre">${esc(a.texto)}</div><div class="meta">${esc(a.categoria)}, ${esc(a.status.toLowerCase())}${app.docsTxt(a).length?`, <b>${esc(app.docsTxt(a).join(', '))}</b>`:''}${a.horaExec&&a.duracao?`, ${esc(app.periodo(a))}`:''}</div>${app.complemento(a)?`<div class="meta">${esc(app.complemento(a))}</div>`:''}${a.obs?`<div class="obs pre"><b>Observação interna:</b> ${esc(a.obs)}</div>`:''}${a.retroativo?`<div class="wa meta">Registrada depois, em ${esc(dh(a.criadoEm).slice(0,10))}</div>`:a.horaExec&&a.horaExec!==hm(a.criadoEm)?`<div class="meta">Registrada às ${hm(a.criadoEm)}</div>`:''}${retBy[a.id]?'<div class="wa meta">Retificada</div>':''}${a.retificaId?'<div class="meta">Retificação de registro fechado'+(a.motivoRet?': '+esc(a.motivoRet):'')+'</div>':''}${evm[a.id].length?'<div class="evis">'+evm[a.id].map(e=>`<figure class="evi"><button type="button" class="mini-b" data-ve="${e.id}" aria-label="Ver ${esc(e.legenda||e.nome)}"><span data-th="${e.id}"><span class="tipo">${esc(sigla(e.nome))}</span></span></button><figcaption>${esc(e.legenda||e.nome)}${sealed?'':` <a href="#" data-r="${e.id}" aria-label="Remover ${esc(e.legenda||e.nome)}">remover</a>`}</figcaption></figure>`).join('')+'</div>':''}<div class="acoes">${a.edicoes?`<button data-vs="${a.id}">Versões (${a.edicoes})</button>`:''}${sealed?`<button data-e="${a.id}">Retificar</button>`:`<button data-e="${a.id}">Editar</button><button data-a="${a.id}">Anexar</button>${a.rotinaId?'':`<button data-rt="${a.id}">Repetir</button>`}<button data-x="${a.id}">Excluir</button>`}</div></div></article>`).join('')||`<p class="mut">${sealed?'Nada foi registrado neste dia.':'Escreva acima ou use um atalho. Ela aparece aqui e no pátio.'}</p>`}</div>
 </section></div>
   <aside class="lado"><div class="ind">${ind(lst.length,(lst.length===1?'atividade ':'atividades ')+(dia===hoje?'hoje':'no dia'),'painel')}${ind(venc.length,venc.length===1?'pendência vencida':'pendências vencidas','pend',true)}${ind(docsAb.length,docsAb.length===1?'documento em aberto':'documentos em aberto','docs')}${ind(nAtr,nAtr===1?'dia sem fechar ou enviar':'dias sem fechar ou enviar','cal',true)}</div>
   <section class="card"><h3 class="tit">Documentos em aberto</h3>${docsAb.slice(0,6).map(x=>`<div class="doc-l"><b>${esc(x.doc)}</b>${x.ultimaData?` <span class="mut">desde ${RT.brDate(x.ultimaData).slice(0,5)}</span>`:''}<div class="mut">${x.ultimoTexto?esc(x.ultimoTexto.slice(0,110)):x.pendencias+' pendência(s)'}</div></div>`).join('')||'<p class="mut">Nenhum RO, DC ou requisição em acompanhamento.</p>'}</section>
@@ -417,7 +441,7 @@ V.hoje=async m=>{
   m.querySelectorAll('[data-x]').forEach(b=>acao(b,async()=>{const n=evm[b.dataset.x].length;if(!await perguntar({titulo:'Excluir esta atividade?',texto:'O log registra a exclusão, sem o conteúdo.'+(n?'\n'+n+' evidência(s) anexada(s) também serão apagadas.':''),ok:'Excluir',perigo:true}))return;try{const r=await app.excluir(b.dataset.x);if(r.reabertas)avisar('A pendência que deu origem a esta atividade voltou a ficar em aberto.');await done()}catch(e){err(e)}}));
   if($('#bc'))$('#bc').onclick=done;
   const comDesfazer=a=>avisar('Registrada: '+a.texto.slice(0,60),false,{rotulo:'Desfazer',fn:async()=>{try{await app.excluir(a.id);await re('hoje');avisar('Registro desfeito.')}catch(e){err(e)}}});
-  const snap=()=>({texto:$('#tx').value,categoria:$('#ct').value,status:$('#st').value,docTipo:$('#dt').value,docNum:$('#dn').value,docsExtra:docsX,horaExec:$('#hx').value,duracao:$('#du').value,local:$('#lo').value,pessoas:$('#pe').value,prioridade:$('#pr').value,obs:$('#ob').value});
+  const snap=()=>({texto:$('#tx').value,categoria:$('#ct').value,status:$('#st').value,docTipo:$('#dt').value,docNum:$('#dn').value,docsExtra:docsX,horaExec:$('#hx').value,duracao:$('#du').value,local:$('#lo').value,pessoas:$('#pe').value,prioridade:$('#pr').value,obs:$('#ob').value,...($('#mr')?{motivoRet:$('#mr').value}:{})});
   snapAtual=comForm?snap:null;
   m.querySelectorAll('[data-rs]').forEach(b=>acao(b,async()=>{try{const a=await app.confirmarRotina(dia,b.dataset.rs);await re('hoje');comDesfazer(a)}catch(e){err(e)}}));
   m.querySelectorAll('[data-rn]').forEach(b=>acao(b,async()=>{try{await app.dispensarRotina(dia,b.dataset.rn);await re('hoje')}catch(e){err(e)}}));
@@ -428,6 +452,7 @@ V.hoje=async m=>{
     rascTmr=setTimeout(async()=>{try{if(await gravarRascunho()&&$('#rs'))$('#rs').textContent='Rascunho salvo às '+new Date().toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})}catch(e){avisar('Rascunho não salvo: '+e.message,true)}},800);
   };
   if(comForm){
+    if($('#mr'))$('#mr').oninput=agendar;
     ['#dn','#hx','#du','#lo','#pe','#ob'].forEach(s=>$(s).oninput=agendar);['#ct','#st','#dt','#pr'].forEach(s=>$(s).onchange=agendar);
     const chips=()=>{$('#dchips').innerHTML=docsX.map((d,i)=>`<span class="chip">${esc(d.tipo+' '+d.num)}<button type="button" data-dc="${i}" aria-label="Tirar ${esc(d.tipo+' '+d.num)}">×</button></span>`).join('');$('#dchips').querySelectorAll('[data-dc]').forEach(b=>b.onclick=()=>{docsX=docsX.filter((_,i)=>i!==+b.dataset.dc);chips();agendar()})};
     chips();
@@ -440,7 +465,15 @@ V.hoje=async m=>{
   if($('#bauth'))acao($('#bauth'),async()=>{try{if(await hRef.requestPermission({mode:'readwrite'})==='granted'){await app.useDir(hRef);precisaAutorizar=false;alertaPasta=await app.verificarPasta();re('hoje')}else err(new Error('Permissão não concedida.'))}catch(e){err(e)}});
   acao($('#bsel'),async()=>{try{if(await confirmarSelagem(dia))await done()}catch(e){err(e)}});
   acao($('#bcp'),async()=>{try{if(lst.length&&!await perguntar({titulo:'Somar cópias a este dia?',texto:'O dia já tem atividades. As cópias serão somadas a elas.',ok:'Continuar'}))return;const c=await app.atividadesDiaAnterior(dia);if(!c){avisar('Não há dia anterior com registro.');return}copiaSel=c;await done()}catch(e){err(e)}});
-  acao($('#bau'),async()=>{try{const v=await perguntar({titulo:'Marcar ausência em '+RT.brDate(dia)+'?',texto:'O dia é fechado na hora e não pode mais ser alterado.',ok:'Marcar ausência',campos:[{id:'mot',rotulo:'Motivo',opcoes:AUS}]});if(!v)return;await app.ausencia(dia,v.mot);await done()}catch(e){err(e)}});
+  acao($('#bau'),async()=>{try{const v=await perguntar({titulo:'Marcar ausência em '+RT.brDate(dia)+'?',texto:'O dia é fechado na hora. Você pode desfazer por 10 minutos.',ok:'Marcar ausência',campos:[{id:'mot',rotulo:'Motivo',opcoes:AUS}]});if(!v)return;await app.ausencia(dia,v.mot);await done();avisar('Ausência marcada.',false,{rotulo:'Desfazer',fn:()=>desfazerFecho(dia)})}catch(e){err(e)}});
+  if(prazo)setTimeout(()=>{if(atual==='hoje'&&!ocupado())re('hoje')},Math.max(1000,Date.parse(prazo.fim)-Date.now()+500));
+  acao($('#bdes'),async()=>{if(await perguntar({titulo:prazo.dias.length>1?'Reabrir '+prazo.dias.length+' dias?':'Reabrir o dia?',texto:prazo.dias.length>1?'Os dias fechados juntos voltam a ficar abertos.':'O dia volta a aceitar registros e edições. O log guarda o fechamento e a reabertura.',ok:'Desfazer fechamento'}))await desfazerFecho(dia)});
+  acao($('#bfer'),async()=>{try{await app.ausencia(dia,'Feriado');await done();avisar('Feriado marcado.',false,{rotulo:'Desfazer',fn:()=>desfazerFecho(dia)})}catch(e){err(e)}});
+  acao($('#bprev'),async()=>{try{await app.retirarPrevisao([dia]);cfg=await app.getConfig();await re('hoje')}catch(e){err(e)}});
+  acao($('#bpar'),async()=>{try{if(parc)await app.ausenciaParcial(dia,null);else{const v=await perguntar({titulo:'Ausência parcial em '+RT.brDate(dia),texto:'Para saídas no meio do expediente. As atividades do dia continuam valendo. No e-mail, motivo de saúde aparece só como justificada.',ok:'Salvar',campos:[{id:'motivo',rotulo:'Motivo',opcoes:AUS.filter(x=>x!=='Férias'&&x!=='Feriado'),valor:'Banco de horas'},{id:'de',rotulo:'Das',tipo:'time',obrigatorio:true},{id:'ate',rotulo:'Até',tipo:'time',obrigatorio:true}]});if(!v)return;await app.ausenciaParcial(dia,v)}await re('hoje')}catch(e){err(e)}});
+  acao($('#bjor'),async()=>{try{const tem=(cfg.jornadaDia||{})[dia]!==undefined,v=await perguntar({titulo:'Jornada de '+RT.brDate(dia),texto:'Vale só para este dia. Deixe vazio se não houve jornada.'+(tem?' Escreva "padrão" para voltar à jornada normal.':''),ok:'Salvar',campos:[{id:'j',rotulo:'Jornada (exemplo: 08x17:30)',valor:jor}]});if(!v)return;await app.ajustarJornada(dia,/^padr/i.test(v.j.trim())?null:v.j);cfg=await app.getConfig();await re('hoje')}catch(e){err(e)}});
+  m.querySelectorAll('[data-vs]').forEach(b=>acao(b,async()=>{const a=lst.find(x=>x.id===b.dataset.vs),l=await app.versoes(a.id),linha=x=>'<p class="pre">'+esc(x.texto)+'</p><p class="mut">'+esc([x.categoria,x.status,app.periodo(x),app.docsTxt(x).join(', '),app.complemento(x),x.obs&&'Observação: '+x.obs].filter(Boolean).join('. '))+'</p>';
+    const d=document.createElement('dialog');d.className='dlg';d.setAttribute('aria-labelledby','vs-t');d.innerHTML='<form method="dialog"><h3 id="vs-t">Versões da atividade</h3><div class="legs"><b>Atual</b>'+linha(a)+l.slice().reverse().map(v=>'<b>Até '+esc(dh(v.ate))+'</b>'+linha(v.dados)).join('')+'</div><div class="row"><button>Fechar</button></div></form>';d.onclose=()=>d.remove();document.body.appendChild(d);d.showModal()}));
   acao($('#bauRem'),async()=>{try{await app.ausencia(dia,null);await done()}catch(e){err(e)}});
   acao($('#bem'),()=>go('email'));
   acao($('#cpOk'),async()=>{try{const ids=[...m.querySelectorAll('[data-cp]:checked')].map(x=>x.dataset.cp);if(!ids.length){avisar('Marque ao menos uma atividade.',true);return}const r=await app.copiarDiaAnterior(dia,ids);copiaSel=null;avisar('Copiadas '+r.copiadas+' atividade(s) de '+RT.brDate(r.origem)+(r.ignoradas?'. Ignoradas '+r.ignoradas+' (categoria ou tipo de documento que não existe mais).':'.'));await done()}catch(e){err(e)}});
@@ -559,13 +592,20 @@ let calMes=null;
 V.cal=async m=>{
   const hoje=RT.dayKey(Date.now()),mes=calMes||dia.slice(0,7),[a,b]=mes.split('-').map(Number);
   const pri=mes+'-01',ult=mes+'-'+String(new Date(Date.UTC(a,b,0)).getUTCDate()).padStart(2,'0');
-  const l=await app.situacaoDias(pri,ult),c=t=>l.filter(x=>x.sit===t).length,atr=await app.diasPendentes(),falta=l.filter(x=>x.sit==='vazio'&&x.util&&x.dia<hoje).length;
+  const l=await app.situacaoDias(pri,ult),c=t=>l.filter(x=>x.sit===t).length,atr=await app.diasPendentes(),vazios=l.filter(x=>x.sit==='vazio'&&x.util&&!x.justificativa&&x.dia<hoje),falta=vazios.length;
+  // Junta dias previstos do mesmo motivo quando não há mais de 4 dias entre eles.
+  const prev=[];for(const k of Object.keys(cfg.agenda||{}).sort()){const u=prev[prev.length-1],mt=cfg.agenda[k];if(u&&u.m===mt&&k<=somaDias(u.d[u.d.length-1],4))u.d.push(k);else prev.push({m:mt,d:[k]})}
   const anda=n=>{const d=new Date(Date.UTC(a,b-1+n,1));calMes=d.toISOString().slice(0,7);re('cal')};
   const lista=(t,ks)=>ks.length?`<section class="card"><h3 class="tit">${t}</h3><div class="row">${ks.slice(-30).map(k=>`<button class="sec dia-l" data-ab="${k}">${RT.brDate(k)}</button>`).join('')}</div></section>`:'';
-  m.innerHTML=`<div class="nav-mes"><button class="redondo" id="mAnt" aria-label="Mês anterior">${ic('esq')}</button><h2>${MES[b-1][0].toUpperCase()+MES[b-1].slice(1)} de ${a}</h2><button class="redondo" id="mProx" aria-label="Próximo mês"${mes>=hoje.slice(0,7)?' disabled':''}>${ic('dir')}</button>${mes!==hoje.slice(0,7)?'<button class="b sec" id="mHoje">Mês atual</button>':''}</div>
+  m.innerHTML=`<div class="nav-mes"><button class="redondo" id="mAnt" aria-label="Mês anterior">${ic('esq')}</button><h2>${MES[b-1][0].toUpperCase()+MES[b-1].slice(1)} de ${a}</h2><button class="redondo" id="mProx" aria-label="Próximo mês">${ic('dir')}</button>${mes!==hoje.slice(0,7)?'<button class="b sec" id="mHoje">Mês atual</button>':''}<button class="b" id="mPer">Marcar férias ou ausência</button></div>
   <div class="mes">${['seg','ter','qua','qui','sex','sáb','dom'].map(x=>`<div class="cab">${x}</div>`).join('')}${'<div></div>'.repeat((diaSem(pri)+6)%7)}${l.map(x=>cartaoDia(x,hoje,false)).join('')}</div>
   <div class="kpis" style="margin-top:16px"><div class="kpi"><b>${c('enviado')}</b><span>enviados</span></div><div class="kpi"><b>${c('fechado')}</b><span>fechados, sem envio</span></div><div class="kpi"><b>${c('aberto')}</b><span>abertos</span></div><div class="kpi"><b>${c('ausente')}</b><span>ausências</span></div><div class="kpi"><b>${falta}</b><span>dias úteis sem registro</span></div></div>
+  ${falta?`<section class="card"><h3 class="tit">Dias de trabalho sem registro</h3><p class="mut">Justifique cada um. A justificativa fica com data e não altera dias fechados.</p>${vazios.map(x=>`<div class="rot"><span>${RT.brDate(x.dia)}, ${RT.weekday(x.dia).toLowerCase()}</span><span class="acoes"><button data-ju="${x.dia}">Justificar</button></span></div>`).join('')}</section>`:''}${l.some(x=>x.justificativa)?`<section class="card"><h3 class="tit">Justificados</h3>${l.filter(x=>x.justificativa).map(x=>`<div class="doc-l"><b>${RT.brDate(x.dia)}</b> ${esc(x.justificativa.texto)} <span class="mut">escrita em ${esc(dh(x.justificativa.em))}</span></div>`).join('')}</section>`:''}
+  ${prev.length?`<section class="card"><h3 class="tit">Ausências previstas</h3>${prev.map((p,i)=>`<div class="rot"><span><b>${esc(p.m)}</b><br><span class="mut">${p.d.length>1?RT.brDate(p.d[0])+' a '+RT.brDate(p.d[p.d.length-1])+', '+p.d.length+' dias':RT.brDate(p.d[0])}</span></span><span class="acoes"><button data-rp="${i}">Retirar</button></span></div>`).join('')}</section>`:''}
   ${lista('Dias por fechar',atr.abertos)}${lista('Fechados sem envio marcado',atr.naoEnviados)}`;
+  acao($('#mPer'),marcarPeriodo);
+  m.querySelectorAll('[data-ju]').forEach(x=>acao(x,async()=>{const v=await perguntar({titulo:'Justificar '+RT.brDate(x.dataset.ju),ok:'Salvar',campos:[{id:'t',rotulo:'Por que não há registro neste dia',obrigatorio:true}]});if(!v)return;await app.justificar(x.dataset.ju,v.t);cfg=await app.getConfig();await re('cal')}));
+  m.querySelectorAll('[data-rp]').forEach(x=>acao(x,async()=>{const p=prev[+x.dataset.rp];if(!await perguntar({titulo:'Retirar a previsão de '+p.m+'?',texto:p.d.length+' dia(s) voltam a ficar livres.',ok:'Retirar'}))return;await app.retirarPrevisao(p.d);cfg=await app.getConfig();await re('cal')}));
   $('#mAnt').onclick=()=>anda(-1);$('#mProx').onclick=()=>anda(1);if($('#mHoje'))$('#mHoje').onclick=()=>{calMes=hoje.slice(0,7);re('cal')};
   ligarDias(m,'hoje');
   m.querySelectorAll('[data-ab]').forEach(x=>x.onclick=()=>{dia=x.dataset.ab;largarEdicao();go(atr.abertos.includes(dia)?'hoje':'email')});
@@ -604,7 +644,8 @@ V.guia=async m=>{
     <li><b>Rotinas:</b> use Repetir em uma atividade para que ela apareça nos dias certos. Só entra no registro quando você toca em Fiz.</li>
     <li><b>Evidências:</b> escolha, arraste, cole com Ctrl+V ou fotografe, e escreva a legenda. O original fica guardado sem alteração; no dossiê, cada página de PDF vira imagem.</li>
     <li><b>Pendências:</b> importe o backup do app de tarefas quando precisar. A baixa cria a atividade no dia, então dê baixa só depois de concluir.</li>
-    <li><b>Fechar o dia:</b> confira o resumo e feche. Depois disso, o dia só aceita retificação.</li>
+    <li><b>Fechar o dia:</b> confira o resumo e feche. Dá para desfazer por 10 minutos, antes de marcar o envio. Depois, só retificação, com motivo. Dias esquecidos são fechados juntos, em ordem.</li>
+    <li><b>Ausências:</b> em Calendário, marque férias e folgas por período, inclusive futuras. Para saídas no meio do dia, use Mais, em Hoje.</li>
     <li><b>Enviar:</b> em E-mail, copie o corpo, cole no Outlook e marque como enviado.</li>
   </ol></section>
   <section class="card"><h3 class="tit">O que o fechamento garante</h3>
@@ -675,6 +716,17 @@ V.int=async m=>{
   });
   await show();
 };
+const avisoLigado=()=>{try{return localStorage.getItem('registro-trabalhos.aviso')==='sim'&&Notification.permission==='granted'}catch(e){return false}};
+// Últimos 15 minutos do expediente e até 3 horas depois.
+const perto=j=>{if(!j)return false;const t=minutos(new Date().toISOString()),f=faixa(j)[1];return t>=f-15&&t<f+180};
+async function lembrar(){
+  const h=RT.dayKey(Date.now());if(!perto(app.jornadaPara(h,cfg)))return;
+  try{if(localStorage.getItem('registro-trabalhos.lembrado')===h)return}catch(e){return}
+  if(await store.get('days',h)||!(await app.listar(h)).length)return;
+  guardar('lembrado',h);const t='O expediente está terminando. Feche o dia e envie o e-mail.';
+  avisar(t,false,{rotulo:'Abrir Hoje',fn:()=>{dia=h;largarEdicao();go('hoje')}});if(atual==='hoje'&&!ocupado())re('hoje');
+  if(avisoLigado())try{const r=navigator.serviceWorker&&await navigator.serviceWorker.getRegistration();if(r)await r.showNotification('Registro de Trabalhos',{body:t,icon:'icon-192.png',tag:'fim-do-dia'});else new Notification('Registro de Trabalhos',{body:t})}catch(e){}
+}
 const SIGLA=['dom','seg','ter','qua','qui','sex','sab'];
 const diasTxt=d=>d.length===7?'todos':d.join()==='1,2,3,4,5'?'úteis':d.map(x=>DOW[x]).join(', ');
 function lerRotinas(txt,cats,atuais){
@@ -689,12 +741,13 @@ function lerRotinas(txt,cats,atuais){
   });
 }
 V.cfg=async m=>{
-  const j=c=>c.join('\n');
-  m.innerHTML=`<h2>Configurações</h2><div class="card"><label for="nm">Seu nome (vai no assunto do e-mail)</label><input id="nm" value="${esc(cfg.nome||'')}"><label for="p">Para (um e-mail por linha)</label><textarea id="p" rows="3">${esc(j(cfg.para))}</textarea><label for="c">Cc</label><textarea id="c" rows="2">${esc(j(cfg.cc))}</textarea><label for="ca">Categorias (uma por linha)</label><textarea id="ca" rows="6">${esc(j(cfg.categorias))}</textarea><label for="mSau">Saudação do e-mail</label><input id="mSau" value="${esc(cfg.modeloEmail.saudacao)}"><label for="mAb">Abertura do e-mail (use {quando} para a data)</label><input id="mAb" value="${esc(cfg.modeloEmail.abertura)}"><label for="mAss">Assinatura (última linha do e-mail)</label><input id="mAss" value="${esc(cfg.modeloEmail.assinatura)}"><label for="td">Tipos de documento (um por linha)</label><textarea id="td" rows="5">${esc(j(cfg.tiposDoc))}</textarea><label for="at">Atalhos (Categoria | texto, um por linha)</label><textarea id="at" rows="3">${esc(cfg.atalhos.map(t=>t.categoria+' | '+t.texto).join('\n'))}</textarea><label for="rot">Rotinas (dias | Categoria | texto, uma por linha)</label><p class="mut" style="margin:0 0 4px">Dias: seg, ter, qua, qui, sex, sáb, dom, úteis ou todos. Exemplo: seg, qua | Reunião | Reunião de alinhamento.</p><textarea id="rot" rows="3">${esc(cfg.rotinas.map(r=>diasTxt(r.dias)+' | '+r.categoria+' | '+r.texto).join('\n'))}</textarea>${Fala?'<label><input type="checkbox" id="dit"'+(ditadoLigado()?' checked':'')+'> Ditado por voz neste aparelho</label><p class="mut" style="margin:0">O Chrome envia o áudio ao Google para transcrever. Deixe desligado no PC do trabalho.</p>':''}<label for="js">Jornada às sextas</label><input id="js" value="${esc(cfg.jornada.sexta)}"><label for="jd">Jornada nos demais dias</label><input id="jd" value="${esc(cfg.jornada.demais)}"><div class="row"><button id="bs">Salvar configurações</button></div><p id="cm" class="mut"></p></div>`;
+  const j=c=>c.join('\n'),hojeK=RT.dayKey(Date.now()),jv=[...cfg.jornadas].filter(x=>x.desde<=hojeK).sort((a,b)=>a.desde<b.desde?1:-1)[0]||{dias:['','','','','','','']},jf=cfg.jornadas.filter(x=>x.desde>hojeK),sem=['dom','seg','ter','qua','qui','sex','sáb'];
+  m.innerHTML=`<h2>Configurações</h2><div class="card"><label for="nm">Seu nome (vai no assunto do e-mail)</label><input id="nm" value="${esc(cfg.nome||'')}"><label for="p">Para (um e-mail por linha)</label><textarea id="p" rows="3">${esc(j(cfg.para))}</textarea><label for="c">Cc</label><textarea id="c" rows="2">${esc(j(cfg.cc))}</textarea><label for="ca">Categorias (uma por linha)</label><textarea id="ca" rows="6">${esc(j(cfg.categorias))}</textarea><label for="mSau">Saudação do e-mail</label><input id="mSau" value="${esc(cfg.modeloEmail.saudacao)}"><label for="mAb">Abertura do e-mail (use {quando} para a data)</label><input id="mAb" value="${esc(cfg.modeloEmail.abertura)}"><label for="mAss">Assinatura (última linha do e-mail)</label><input id="mAss" value="${esc(cfg.modeloEmail.assinatura)}"><label for="td">Tipos de documento (um por linha)</label><textarea id="td" rows="5">${esc(j(cfg.tiposDoc))}</textarea><label for="at">Atalhos (Categoria | texto, um por linha)</label><textarea id="at" rows="3">${esc(cfg.atalhos.map(t=>t.categoria+' | '+t.texto).join('\n'))}</textarea><label for="rot">Rotinas (dias | Categoria | texto, uma por linha)</label><p class="mut" style="margin:0 0 4px">Dias: seg, ter, qua, qui, sex, sáb, dom, úteis ou todos. Exemplo: seg, qua | Reunião | Reunião de alinhamento.</p><textarea id="rot" rows="3">${esc(cfg.rotinas.map(r=>diasTxt(r.dias)+' | '+r.categoria+' | '+r.texto).join('\n'))}</textarea>${Fala?'<label><input type="checkbox" id="dit"'+(ditadoLigado()?' checked':'')+'> Ditado por voz neste aparelho</label><p class="mut" style="margin:0">O Chrome envia o áudio ao Google para transcrever. Deixe desligado no PC do trabalho.</p>':''}<h3 class="tit" style="margin-top:18px">Jornada</h3><p class="mut" style="margin:0 0 4px">Uma por dia da semana, como 08x17:30. Vazio significa dia sem jornada. Dias antes da data de início não mudam.</p><div class="jor">${[1,2,3,4,5,6,0].map(d=>`<div><label for="jo${d}">${RT.weekday('2026-11-0'+(d+1))}</label><input id="jo${d}" value="${esc(jv.dias[d]||'')}"></div>`).join('')}<div><label for="jde">Vale a partir de</label><input type="date" id="jde" value="${RT.dayKey(Date.now())}"></div></div>${jf.map(x=>`<div class="rot"><span><b>A partir de ${RT.brDate(x.desde)}</b><br><span class="mut">${esc(x.dias.map((h,i)=>h&&sem[i]+' '+h).filter(Boolean).join(', ')||'sem jornada')}</span></span><span class="acoes"><button data-rj="${x.desde}">Retirar</button></span></div>`).join('')}${'Notification' in window?'<label><input type="checkbox" id="not"'+(avisoLigado()?' checked':'')+'> Aviso do sistema 15 minutos antes da saída</label><p class="mut" style="margin:0">Só funciona com o app aberto, mesmo em segundo plano.</p>':''}<div class="row"><button id="bs">Salvar configurações</button></div><p id="cm" class="mut"></p></div>`;
   const ls=v=>v.split('\n').map(s=>s.trim()).filter(Boolean);
+  m.querySelectorAll('[data-rj]').forEach(x=>acao(x,async()=>{cfg=await app.retirarJornada(x.dataset.rj);await re('cfg')}));
   acao($('#bs'),async()=>{
-    const ok=/^([01]\d|2[0-3])(:[0-5]\d)?x([01]\d|2[0-3])(:[0-5]\d)?$/;
-    if(!ok.test($('#js').value.trim())||!ok.test($('#jd').value.trim())){$('#cm').textContent='Jornada inválida. Use o formato 08x17 ou 08x17:30.';return}
+    const jn=[0,1,2,3,4,5,6].map(d=>$('#jo'+d).value.trim()),mudou=JSON.stringify(jn)!==JSON.stringify(jv.dias.map(x=>x||''));
+    if(jn.some(x=>x&&!/^([01]\d|2[0-3])(:[0-5]\d)?x([01]\d|2[0-3])(:[0-5]\d)?$/.test(x))||(mudou&&!$('#jde').value)){$('#cm').textContent='Jornada inválida. Use o formato 08x17 ou 08x17:30 e informe a data de início.';return}
     const cats=ls($('#ca').value),at=ls($('#at').value).map((l,i)=>{const[c,...t]=l.split('|');return{id:'T'+(i+1),categoria:c.trim(),texto:t.join('|').trim()}});
     if(!cats.length||at.some(t=>!t.texto||!cats.includes(t.categoria))){$('#cm').textContent='Atalhos: use "Categoria | texto" com uma categoria existente.';return}
     if(new Set(cats).size!==cats.length){$('#cm').textContent='Categorias: há nomes repetidos.';return}
@@ -703,7 +756,9 @@ V.cfg=async m=>{
     const tipos=ls($('#td').value);if(!tipos.length||new Set(tipos).size!==tipos.length){$('#cm').textContent='Tipos de documento: informe ao menos um, sem repetição.';return}
     let rotinas;try{rotinas=lerRotinas($('#rot').value,cats,cfg.rotinas)}catch(e){$('#cm').textContent=e.message;return}
     if($('#dit'))guardar('ditado',$('#dit').checked?'sim':'nao');
-    cfg=await app.setConfig({rotinas,nome:$('#nm').value.trim(),modeloEmail:{saudacao:$('#mSau').value.trim()||'Bom dia.',abertura:$('#mAb').value.trim()||'Segue atividades realizadas {quando}.',assinatura:$('#mAss').value.trim()||'At.'},tiposDoc:tipos,categorias:cats,atalhos:at,para:ls($('#p').value),cc:ls($('#c').value),jornada:{sexta:$('#js').value.trim(),demais:$('#jd').value.trim()}});
+    cfg=await app.setConfig({rotinas,nome:$('#nm').value.trim(),modeloEmail:{saudacao:$('#mSau').value.trim()||'Bom dia.',abertura:$('#mAb').value.trim()||'Segue atividades realizadas {quando}.',assinatura:$('#mAss').value.trim()||'At.'},tiposDoc:tipos,categorias:cats,atalhos:at,para:ls($('#p').value),cc:ls($('#c').value)});
+    if(mudou)cfg=await app.salvarJornada($('#jde').value,jn);
+    if($('#not')){if($('#not').checked&&Notification.permission!=='granted'&&await Notification.requestPermission()!=='granted'){$('#not').checked=false;avisar('O navegador não permitiu avisos do sistema.',true)}guardar('aviso',$('#not').checked?'sim':'nao')}
     $('#cm').textContent='Configurações salvas.';
   });
 };
@@ -748,6 +803,8 @@ function go(id){
 }
 // Redesenha a tela só se ela ainda for a atual (a ação pode terminar depois de o usuário sair dela).
 const re=id=>atual===id?go(id):Promise.resolve();
+// O cursor parado no campo vazio, como fica depois de registrar, não conta como digitação.
+const ocupado=()=>{const e=document.activeElement;return digitando()&&!(e&&e.id==='tx'&&!e.value.trim()&&!edit)};
 const digitando=()=>{const e=document.activeElement;return!!document.querySelector('dialog[open]')||!!(e&&main.contains(e)&&/^(TEXTAREA|INPUT|SELECT)$/.test(e.tagName))};
 // Virada do dia com a aba aberta: sem isto, as atividades da manhã entrariam no dia anterior.
 function conferirVirada(){
@@ -758,7 +815,7 @@ function conferirVirada(){
   dia=h;copiaSel=null;avisar('Novo dia: os registros agora entram em '+RT.brDate(h)+'.');
   if(atual==='hoje'){const t=$('#tx');if(t&&t.value.trim()&&snapAtual)rascPend={dia:h,d:snapAtual()};go('hoje')}
 }
-setInterval(conferirVirada,30000);
+setInterval(()=>{conferirVirada();lembrar().catch(()=>{})},30000);
 addEventListener('focus',conferirVirada);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')gravarRascunho().catch(()=>{});else conferirVirada()});
 addEventListener('pagehide',()=>{gravarRascunho().catch(()=>{})});
