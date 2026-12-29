@@ -263,7 +263,7 @@ function lerCorpoAntigo(c){
   return{itens,tarefas};
 }
 
-const VERSAO_APP='2.1.1';
+const VERSAO_APP='2.1.2';
 const DEF={id:'main',nome:'',
   para:[],
   cc:[],

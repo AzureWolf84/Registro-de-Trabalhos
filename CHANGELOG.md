@@ -1,5 +1,9 @@
 # Histórico de versões
 
+## 2.1.2 (2026-12-28)
+- Texto digitado enquanto a tela Hoje era montada, como logo ao abrir o app, podia sumir. Agora texto, cursor e foco são preservados.
+- Sem pasta de backup, a tela não é mais desenhada duas vezes na abertura.
+
 ## 2.1.1 (2026-12-28)
 Auditoria completa do app. Correções:
 - Aparelhos: alteração feita em um registro recém-recebido podia não voltar ao aparelho de origem, ou aparecer como conflito sem ser.

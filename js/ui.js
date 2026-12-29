@@ -403,7 +403,9 @@ function ligarDitado(agendar){
     try{r.start();falando=r;b.textContent='Parar ditado';b.setAttribute('aria-pressed','true')}catch(e){avisar('Não foi possível iniciar o ditado aqui.',true)}
   };
 }
+let ctxHoje='',voltasHoje=0;
 V.hoje=async m=>{
+  const buf0=editBuf;
   if(falando){try{falando.stop()}catch(e){}falando=null}snapAtual=null;
   await gravarRascunho();
   const hoje=RT.dayKey(Date.now()),sel=(id,o,v,rot)=>`<select id="${id}" aria-label="${rot}">${(v&&!o.includes(v)?[v,...o]:o).map(x=>`<option${x===v?' selected':''}>${esc(x)}</option>`).join('')}</select>`;
@@ -436,6 +438,9 @@ V.hoje=async m=>{
   if(diasB===null||diasB>7)al('',(diasB===null?'Nenhum arquivo de backup foi gerado ainda.':'O último arquivo de backup tem '+Math.floor(diasB)+' dias.'),'<button class="b sec" data-ir="int">Fazer backup</button>');
   const ind=(n,t,ir,mau)=>`<button type="button" data-ir="${ir}"${mau&&n?' class="alerta"':''}><b>${n}</b><span>${t}</span></button>`;
   const[,mm,dd]=dia.split('-');
+  // Alguém digitou enquanto a tela era montada: monta de novo com o texto. Daqui até o desenho não há espera.
+  if(rascPend||(edit&&editBuf!==buf0)){if(++voltasHoje<6)return V.hoje(m);Object.assign(v,edit?editBuf.d:rascPend.d)}
+  voltasHoje=0;const ctx=dia+'|'+edit,at=document.activeElement,foco=ctx===ctxHoje&&at&&at.id&&m.contains(at)?[at.id,at.selectionStart,at.selectionEnd]:null;ctxHoje=ctx;
   m.innerHTML=`<section class="patio">${ARTE}<div class="p-topo"><div><h2>${RT.weekday(dia)}, ${+dd} de ${MES[mm-1]}</h2><p><span class="situ${sealed?' fechado':''}">${ausDia&&!lst.length?'Ausência: '+esc(ausDia.motivo)+(anuladaDia?' (corrigida)':''):envio?'Fechado e enviado':sealed?'Fechado, falta enviar':dia===hoje?'Dia aberto':'Dia passado, ainda aberto'}</span>${jor?'Jornada '+esc(jor.replace('x',' às ')):'Sem jornada neste dia'}${fer?', feriado: '+esc(fer):''}${ponto?'<br>Ponto: '+ponto.batidas.map(b=>`<span title="${b.nome}">${b.hora}</span>`).join(', ')+(ponto.trabalhado!==null?' ('+app.durTxt(ponto.trabalhado)+')':''):''}</p></div>
   <div class="p-acoes">${sealed?`<button class="b pri" data-ir="email">${envio?'Ver e-mail':'Preparar e-mail'}</button>${prazo?`<button class="b sec" id="bdes">Desfazer fechamento (até ${hm(prazo.fim)})</button>`:''}`:(secund?'':'<button class="b pri" id="bsel">Fechar o dia</button>')+'<button class="b sec" id="bcp">Copiar do dia anterior</button>'}<details class="mais"><summary class="b sec">Mais</summary><div class="lista-mais"><button id="bem">E-mail e dossiê deste dia</button>${!lst.length&&!sealed&&!ausDia?'<button id="bau">Marcar ausência</button>':''}${!lst.length&&!sealed&&ausDia?'<button id="bauRem">Remover ausência</button>':''}${ausDia&&sealed&&!anuladaDia?'<button id="bcorr">Corrigir ausência</button>':''}${!sealed&&!ausDia?`<button id="bpar">${parc?'Retirar ausência parcial':'Ausência parcial, com atividades'}</button><button id="bjor">Ajustar a jornada deste dia</button>`:''}<button id="bjson">Baixar registro do dia (JSON)</button><button id="bcar">Carregar registro de um dia (JSON)</button></div></details></div></div>
   ${patio(lst,jor,dia===hoje,parc)}</section><input type="file" id="fdia" accept=".json,application/json" aria-label="Arquivo do registro do dia" hidden>
@@ -460,6 +465,7 @@ V.hoje=async m=>{
   <section class="card"><h3 class="tit">Próximas pendências</h3>${pend.slice(0,5).map(p=>`<div class="doc-l">${esc(p.titulo)}<div class="${p.prazo&&p.prazo<hoje?'bad':'mut'}">${p.prazo?(p.prazo<hoje?'Venceu em ':'Prazo ')+RT.brDate(p.prazo).slice(0,5):'Sem prazo'}</div></div>`).join('')||'<p class="mut">Nada em aberto.</p>'}</section>
   <section class="card"><label for="dd" class="tit">Ir para outra data</label><input type="date" id="dd" value="${dia}" max="${hoje}"></section></aside></div>
   <input type="file" id="fi" aria-label="Evidências" accept="${ACEITA}" multiple hidden>`;
+  if(foco){const x=$('#'+foco[0]);if(x){x.focus({preventScroll:true});try{if(foco[1]!=null)x.setSelectionRange(foco[1],foco[2])}catch(e){}}}
   pintarMinis(lst.flatMap(a=>evm[a.id])).catch(()=>{});pintarFila();
   m.querySelectorAll('[data-abrir]').forEach(b=>b.onclick=async()=>{await gravarRascunho();dia=b.dataset.abrir;largarEdicao();re('hoje')});
   const err=e=>{if($('#hm'))$('#hm').textContent=e.message;avisar(e.message,true)},done=()=>{largarEdicao();return re('hoje')};
@@ -1153,14 +1159,14 @@ go('hoje');
 setTimeout(async()=>{
   try{const r=await store.get('config','pasta');if(r){hRef=r.handle;if(await r.handle.queryPermission({mode:'readwrite'})==='granted')pastaAutorizada=true;else precisaAutorizar=true}}catch(e){}
   try{await app.iniciar()}catch(e){}
-  try{const mig=await app.migrarEvidencias();if(mig)await app.log('evidencias.migrar',{quantidade:mig})}catch(e){}
+  let mig=0;try{mig=await app.migrarEvidencias();if(mig)await app.log('evidencias.migrar',{quantidade:mig})}catch(e){}
   if(pastaAutorizada){
     try{await app.useDir(hRef);alertaPasta=await app.verificarPasta()}
     catch(e){alertaPasta=[{dia:'',problema:'verificação não concluída: '+e.message}]}
     app.backupSemanal().catch(()=>{});
   }
   // Não redesenha a tela enquanto a pessoa digita: mostra só o aviso.
-  if(!digitando())re('hoje');
+  if(!digitando()){if(pastaAutorizada||precisaAutorizar||mig)re('hoje')}
   else if(alertaPasta.length)avisar('Pasta de backup: '+alertaPasta.map(x=>x.dia+' '+x.problema).join('; '),true);
   else if(precisaAutorizar)avisar('A pasta de backup precisa ser autorizada: abra Integridade e backup.');
 },0);
