@@ -64,6 +64,30 @@ let store,modoSeguro=false;try{store=RT.idbStore();await store.all('config')}cat
 const app=RT.makeApp(store);
 passo('configurações');
 let cfg=await app.getConfig();
+// ---- Bloqueio por PIN: ao abrir e depois de um tempo sem uso. A tela fica coberta; o que estava sendo escrito continua lá.
+let travado=null,ultimoUso=Date.now(),travaCfg=await app.travaInfo();
+function bloquear(){
+  if(travado)return travado;
+  const d=document.createElement('dialog');d.className='trava';d.setAttribute('aria-labelledby','tr-t');
+  const tela=cod=>{d.innerHTML='<form method="dialog"><h2 id="tr-t">Registro bloqueado</h2>'+(cod?'<label for="tr-c">Código de recuperação</label><input id="tr-c" autocomplete="off" autocapitalize="characters" spellcheck="false" required><label for="tr-n">PIN novo, de 4 a 8 números</label><input id="tr-n" type="password" inputmode="numeric" autocomplete="off" maxlength="8" required>':'<label for="tr-p">PIN</label><input id="tr-p" type="password" inputmode="numeric" autocomplete="off" maxlength="8" required>')+'<p id="tr-m" class="bad" role="alert"></p><button class="b pri">'+(cod?'Trocar o PIN e abrir':'Abrir')+'</button><button type="button" class="b sec" id="tr-e">'+(cod?'Voltar':'Esqueci o PIN')+'</button></form>';
+    d.querySelector('#tr-e').onclick=()=>tela(!cod);d.querySelector('input').focus()};
+  let abrir;travado=new Promise(r=>abrir=r);let ocup=false;
+  d.addEventListener('submit',async e=>{
+    e.preventDefault();if(ocup)return;ocup=true;const m=d.querySelector('#tr-m'),p=d.querySelector('#tr-p'),b=d.querySelector('.pri');b.disabled=true;m.textContent='';
+    try{
+      if(p){if(!await app.conferirPin(p.value)){p.value='';throw new Error('PIN incorreto.')}}
+      else await app.trocarPin(d.querySelector('#tr-n').value,d.querySelector('#tr-c').value);
+      travado=null;ultimoUso=Date.now();d.close();d.remove();abrir();
+    }catch(x){m.textContent=x.message;b.disabled=false;d.querySelector('input').focus()}finally{ocup=false}
+  });
+  d.addEventListener('cancel',e=>e.preventDefault());d.addEventListener('close',()=>{if(travado&&document.body.contains(d))d.showModal()});
+  document.body.appendChild(d);d.showModal();tela(false);return travado;
+}
+if(travaCfg&&travaCfg.ativa&&!modoSeguro)await bloquear();
+for(const e of['pointerdown','keydown','wheel','touchstart'])addEventListener(e,()=>{if(!travado&&!semUso())ultimoUso=Date.now()},{passive:true,capture:true});
+// Confere também na volta à aba: com o aparelho dormindo, o relógio da página para.
+function semUso(){if(travado||!travaCfg||!travaCfg.ativa||Date.now()-ultimoUso<travaCfg.minutos*60000)return false;if(typeof gravarRascunho==='function')gravarRascunho().catch(()=>{});bloquear();return true}
+setInterval(semUso,5000);addEventListener('focus',semUso);document.addEventListener('visibilitychange',()=>{if(!document.hidden)semUso()});
 app.log('app.open',{}).catch(()=>{});
 let hRef=null,alertaPasta=[],precisaAutorizar=false,pastaAutorizada=false;
 passo('montando telas');
@@ -92,6 +116,7 @@ async function gravarRascunho(){
 const largarEdicao=()=>{edit=null;editBuf=null};
 let snapAtual=null,voc=null;
 async function confirmarSelagem(k){
+  const ap=await app.aparelho();if(ap&&!ap.principal)throw new Error('Este aparelho não fecha dias. Feche no aparelho principal.');
   const p=await app.planoFechamento(k),rs=await app.resumoSelo(k),curto=d=>RT.brDate(d).slice(0,5)+', '+RT.weekday(d).toLowerCase();
   if(!p.dias.length||p.dias[p.dias.length-1].dia!==k)throw new Error('Registre uma atividade ou a ausência antes de fechar.');
   const antes=p.dias.slice(0,-1),x=p.dias[p.dias.length-1];
@@ -391,6 +416,7 @@ V.hoje=async m=>{
   const ub=await app.ultimoBackup(),diasB=ub?(Date.now()-Date.parse(ub))/864e5:null,docsAb=await app.documentosAbertos(),pend=await app.pendencias(),atras=await app.diasPendentes();
   await lerPonto();await ligarTarefas();const ponto=await app.pontoDoDia(dia);
   const parc=await store.get('config','parcial-'+dia),prazo=sealed?await app.prazoDesfazer(dia):null,fer=app.feriado(dia),prevista=!lst.length&&!sealed&&!ausDia?(cfg.agenda||{})[dia]:null;
+  const apS=await app.aparelho(),secund=!!apS&&!apS.principal,decidir=apS?(await app.conflitos()).length+(apS.principal?(await app.sobras()).length:0)+(confirmarTroca?1:0):0;
   const venc=pend.filter(p=>p.prazo&&p.prazo<hoje),ini=janela(dia,hoje),sem=await app.situacaoDias(ini,somaDias(ini,6)),jor=app.jornadaPara(dia,cfg);
   const nAtr=atras.abertos.length+atras.naoEnviados.length,AL=[];
   const al=(cls,txt,bt='')=>AL.push(`<li class="${cls}"><span>${txt}</span>${bt}</li>`);
@@ -399,9 +425,10 @@ V.hoje=async m=>{
   if(alertaPasta.length)al('bad','A pasta de backup diverge do registro: '+esc(alertaPasta.map(x=>x.dia+' '+x.problema).join('; ')));
   if(prevista)al('','Ausência prevista neste dia: <b>'+esc(prevista)+'</b>. Registrar uma atividade retira a previsão.','<button class="b sec" id="bprev">Retirar previsão</button>');
   else if(fer&&!lst.length&&!sealed&&!ausDia)al('',(dia===hoje?'Hoje é feriado: ':'Feriado: ')+'<b>'+esc(fer)+'</b>.','<button class="b sec" id="bfer">Marcar feriado</button>');
-  if(dia===hoje&&!sealed&&lst.length&&perto(jor))al('wa','O expediente termina às '+f2(faixa(jor)[1])+'. Feche o dia e envie o e-mail.');
+  if(dia===hoje&&!sealed&&!secund&&lst.length&&perto(jor))al('wa','O expediente termina às '+f2(faixa(jor)[1])+'. Feche o dia e envie o e-mail.');
   if(atras.abertos.length)al('wa',(atras.abertos.length===1?'Falta fechar o dia ':'Falta fechar '+atras.abertos.length+' dias, a começar por ')+RT.brDate(atras.abertos[0])+'.',atras.abertos[0]!==dia?`<button class="b sec" data-abrir="${atras.abertos[0]}">Abrir esse dia</button>`:'');
   if(dia===hoje){const nv=venc.length,nh=pend.filter(p=>p.prazo===hoje).length;if(nv||nh)al(nv?'wa':'',(nv?(nv===1?'1 pendência vencida':nv+' pendências vencidas'):'')+(nv&&nh?' e ':'')+(nh?(nh===1?'1 vence hoje':nh+' vencem hoje'):'')+'.','<button class="b sec" data-ir="pend">Ver pendências</button>')}
+  if(decidir)al('wa',decidir+' item(ns) de outro aparelho esperam sua decisão.','<button class="b sec" data-ir="apar">Decidir</button>');
   if(precisaAutorizar)al('wa','A pasta de backup precisa ser autorizada neste computador.','<button class="b" id="bauth">Autorizar pasta</button>');
   else if(!s.pasta&&window.showDirectoryPicker)al('','A pasta de backup ainda não foi escolhida neste aparelho.','<button class="b sec" data-ir="int">Escolher pasta</button>');
   else if(s.pasta&&(s.pendentes.length||s.erro))al('wa','Cópia na pasta atrasada em '+s.pendentes.length+' dia(s).','<button class="b sec" data-ir="int">Ver backup</button>');
@@ -410,7 +437,7 @@ V.hoje=async m=>{
   const ind=(n,t,ir,mau)=>`<button type="button" data-ir="${ir}"${mau&&n?' class="alerta"':''}><b>${n}</b><span>${t}</span></button>`;
   const[,mm,dd]=dia.split('-');
   m.innerHTML=`<section class="patio">${ARTE}<div class="p-topo"><div><h2>${RT.weekday(dia)}, ${+dd} de ${MES[mm-1]}</h2><p><span class="situ${sealed?' fechado':''}">${ausDia&&!lst.length?'Ausência: '+esc(ausDia.motivo)+(anuladaDia?' (corrigida)':''):envio?'Fechado e enviado':sealed?'Fechado, falta enviar':dia===hoje?'Dia aberto':'Dia passado, ainda aberto'}</span>${jor?'Jornada '+esc(jor.replace('x',' às ')):'Sem jornada neste dia'}${fer?', feriado: '+esc(fer):''}${ponto?'<br>Ponto: '+ponto.batidas.map(b=>`<span title="${b.nome}">${b.hora}</span>`).join(', ')+(ponto.trabalhado!==null?' ('+app.durTxt(ponto.trabalhado)+')':''):''}</p></div>
-  <div class="p-acoes">${sealed?`<button class="b pri" data-ir="email">${envio?'Ver e-mail':'Preparar e-mail'}</button>${prazo?`<button class="b sec" id="bdes">Desfazer fechamento (até ${hm(prazo.fim)})</button>`:''}`:'<button class="b pri" id="bsel">Fechar o dia</button><button class="b sec" id="bcp">Copiar do dia anterior</button>'}<details class="mais"><summary class="b sec">Mais</summary><div class="lista-mais"><button id="bem">E-mail e dossiê deste dia</button>${!lst.length&&!sealed&&!ausDia?'<button id="bau">Marcar ausência</button>':''}${!lst.length&&!sealed&&ausDia?'<button id="bauRem">Remover ausência</button>':''}${ausDia&&sealed&&!anuladaDia?'<button id="bcorr">Corrigir ausência</button>':''}${!sealed&&!ausDia?`<button id="bpar">${parc?'Retirar ausência parcial':'Ausência parcial, com atividades'}</button><button id="bjor">Ajustar a jornada deste dia</button>`:''}<button id="bjson">Baixar registro do dia (JSON)</button><button id="bcar">Carregar registro de um dia (JSON)</button></div></details></div></div>
+  <div class="p-acoes">${sealed?`<button class="b pri" data-ir="email">${envio?'Ver e-mail':'Preparar e-mail'}</button>${prazo?`<button class="b sec" id="bdes">Desfazer fechamento (até ${hm(prazo.fim)})</button>`:''}`:(secund?'':'<button class="b pri" id="bsel">Fechar o dia</button>')+'<button class="b sec" id="bcp">Copiar do dia anterior</button>'}<details class="mais"><summary class="b sec">Mais</summary><div class="lista-mais"><button id="bem">E-mail e dossiê deste dia</button>${!lst.length&&!sealed&&!ausDia?'<button id="bau">Marcar ausência</button>':''}${!lst.length&&!sealed&&ausDia?'<button id="bauRem">Remover ausência</button>':''}${ausDia&&sealed&&!anuladaDia?'<button id="bcorr">Corrigir ausência</button>':''}${!sealed&&!ausDia?`<button id="bpar">${parc?'Retirar ausência parcial':'Ausência parcial, com atividades'}</button><button id="bjor">Ajustar a jornada deste dia</button>`:''}<button id="bjson">Baixar registro do dia (JSON)</button><button id="bcar">Carregar registro de um dia (JSON)</button></div></details></div></div>
   ${patio(lst,jor,dia===hoje,parc)}</section><input type="file" id="fdia" accept=".json,application/json" aria-label="Arquivo do registro do dia" hidden>
   <div class="semana"><button class="redondo" id="sAnt" aria-label="7 dias antes">${ic('esq')}</button><div class="dias">${sem.map(x=>cartaoDia(x,hoje,true)).join('')}</div><button class="redondo" id="sProx" aria-label="7 dias depois"${semFim>=hoje?' disabled':''}>${ic('dir')}</button></div>
   ${AL.length?'<ul class="alertas">'+AL.join('')+'</ul>':''}${copiaSel?painelCopia(copiaSel):''}
@@ -549,6 +576,13 @@ async function catsTarefas(){
   try{return await new Promise((res,rej)=>{const t=d.transaction(['tasks','categories']),a=t.objectStore('tasks').getAll(),b=t.objectStore('categories').getAll();t.oncomplete=()=>{const n=new Map(b.result.map(c=>[c.id,c.name.trim()])),q=new Map([...n.values()].map(x=>[x,0]));for(const x of a.result)if(!x.deletedAt&&x.status!=='done'){const k=n.get(x.categoryId)||'';q.set(k,(q.get(k)||0)+1)}res([...q].sort((x,y)=>x[0].localeCompare(y[0],'pt-BR')))};t.onerror=()=>rej(t.error)})}finally{d.close()}
 }
 // Nada entra sem escolha: as tarefas da casa ficam fora do registro de trabalho e do e-mail.
+async function comSegredo(f){
+  let s;for(;;)try{return await f(s)}catch(e){
+    if(e.name!=='PrecisaSenha')throw e;
+    const v=await perguntar({titulo:'Backup protegido',texto:s?'Senha ou código incorreto. Tente de novo.':'Digite a senha do backup ou o código de recuperação.',ok:'Abrir',campos:[{id:'s',rotulo:'Senha ou código',tipo:'password',obrigatorio:true}]});
+    if(!v)throw new Error('O backup não foi aberto.');s=v.s;
+  }
+}
 async function escolherCats(){
   const l=await catsTarefas()||[...new Set((await app.pendenciasTodas()).map(p=>p.categoria||''))].map(x=>[x,null]),at=new Set(cfg.tarefasCats||[]);for(const x of at)if(!l.some(y=>y[0]===x))l.push([x,null]);
   const d=document.createElement('dialog');d.className='dlg';d.setAttribute('aria-labelledby','ct-t');
@@ -767,6 +801,8 @@ V.guia=async m=>{
     <li><b>Evidências:</b> escolha, arraste, cole com Ctrl+V ou fotografe, e escreva a legenda. O original fica guardado sem alteração; no dossiê, cada página de PDF vira imagem.</li>
     <li><b>Pendências:</b> importe o backup do app de tarefas quando precisar. A baixa cria a atividade no dia, então dê baixa só depois de concluir.</li>
     <li><b>Fechar o dia:</b> confira o resumo e feche. Dá para desfazer por 10 minutos, antes de marcar o envio. Depois, só retificação, com motivo. Dias esquecidos são fechados juntos, em ordem.</li>
+    <li><b>Proteção:</b> em Ajustes, configure o PIN e a senha do backup. Guarde o código de recuperação fora do aparelho.</li>
+    <li><b>Aparelhos:</b> um é o principal e fecha os dias; os outros registram. Nada é trocado até você ligar.</li>
     <li><b>Ausências:</b> em Calendário, marque férias e folgas por período, inclusive futuras. Para saídas no meio do dia, use Mais, em Hoje.</li>
     <li><b>Enviar:</b> em E-mail, copie o corpo, cole no Outlook e marque como enviado.</li>
   </ol></section>
@@ -804,8 +840,9 @@ V.rel=async m=>{
 V.int=async m=>{
   const s=app.status(),say=t=>{if($('#pm'))$('#pm').textContent=t};
   const escolher=()=>{if(!window.showDirectoryPicker)throw new Error('Este navegador ou esta visualização não permite escolher pasta. Use o Chrome no computador, com o arquivo .html ou o endereço do app.');return showDirectoryPicker({mode:'readwrite'})};
-  m.innerHTML=`<h2>Integridade e backup</h2><div class="card"><b>Pasta de backup:</b> ${s.pasta?esc(s.pasta):'<span class="bad">não autorizada</span>'}<br>Última gravação: ${s.ultima?esc(dh(s.ultima)):'sem gravação nesta sessão'} · Dias pendentes: ${s.pendentes.length}${s.erro?`<br><span class="bad">Erro: ${esc(s.erro)}</span>`:''}<br><span id="uso" class="mut"></span><div class="row"><button id="bp">Escolher pasta</button><button id="br">Reautorizar e sincronizar</button><button id="bf">Verificar pasta</button><button id="bdg">Diagnosticar pasta</button><button id="bt">Restaurar da pasta</button><button id="bx">Exportar JSON</button></div><p id="pm" class="mut"></p></div><div class="card"><b>Importar backup JSON</b><p class="mut">Só funciona em registro vazio. Use em um registro novo para trazer dados exportados deste ou de outro computador.</p><input type="file" id="ij" accept=".json,application/json"><div class="row"><button id="bij">Importar</button></div><p id="im" class="mut"></p></div><div class="row"><button id="bv">Conferir tudo (log, dias fechados e evidências)</button></div><div id="iv"></div><div class="card"><b>Últimos eventos</b><table id="ev"></table></div>`;
+  m.innerHTML=`<h2>Integridade e backup</h2><div class="card"><b>Pasta de backup:</b> ${s.pasta?esc(s.pasta):'<span class="bad">não autorizada</span>'}<br>Última gravação: ${s.ultima?esc(dh(s.ultima)):'sem gravação nesta sessão'} · Dias pendentes: ${s.pendentes.length}${s.erro?`<br><span class="bad">Erro: ${esc(s.erro)}</span>`:''}<br><span id="uso" class="mut"></span><div class="row"><button id="bp">Escolher pasta</button><button id="br">Reautorizar e sincronizar</button><button id="bf">Verificar pasta</button><button id="bdg">Diagnosticar pasta</button><button id="bt">Restaurar da pasta</button><button id="bx">Exportar JSON</button></div><p id="pm" class="mut"></p></div><div class="card"><b>Importar backup JSON</b><p class="mut">Só funciona em registro vazio. Use em um registro novo para trazer dados exportados deste ou de outro computador.</p><input type="file" id="ij" accept=".rtb,.json,application/json"><div class="row"><button id="bij">Importar</button></div><p id="im" class="mut"></p></div><div class="row"><button id="bv">Conferir tudo (log, dias fechados e evidências)</button></div><div id="iv"></div><div class="card"><b>Últimos eventos</b><table id="ev"></table></div>`;
   const redo=()=>re('int');
+  {const g=await app.guarda();if(g.primeiro){const c=document.createElement('div');c.className='card'+(g.vencidos?' wa':'');c.innerHTML='<h3 class="tit">Tempo de guarda</h3><p>'+(g.vencidos?g.vencidos+' dia(s) têm mais de cinco anos (desde '+RT.brDate(g.primeiro)+'). Guarde um backup completo antes de decidir o que fazer. O app não apaga nada.':'Registros desde '+RT.brDate(g.primeiro)+'. O app avisa quando algum passar de cinco anos e nunca apaga sozinho.')+'</p>';m.appendChild(c)}}
   {const p=await app.pontoInfo(),c=document.createElement('div');c.className='card';c.innerHTML='<h3 class="tit">Batidas do Registro de Ponto</h3><p>'+(p?p.dias+' dia(s), de '+RT.brDate(p.ini)+' a '+RT.brDate(p.fim)+'. Lidas em '+esc(dh(p.em))+(p.fonte==='arquivo'?', do arquivo de backup.':', deste navegador.'):'Nenhuma batida neste aparelho.')+'</p><p class="mut">Se o Registro de Ponto for usado neste mesmo navegador, a leitura é automática. Senão, traga o arquivo de backup dele. Aqui ficam só data, hora e tipo, e nada disso vai para a pasta, o e-mail ou o dossiê da SSP.</p><label for="ipo">Backup do Registro de Ponto</label><input type="file" id="ipo" accept=".json,.txt,application/json,text/plain"><p id="ipm" class="mut" role="status"></p>';m.appendChild(c);
   $('#ipo').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const r=await app.importarPonto(await f.text());await redo();$('#ipm').textContent=r.dias+' dia(s) de batidas importados.'}catch(x){$('#ipm').textContent=x.message}}}
   if(navigator.storage&&navigator.storage.estimate)navigator.storage.estimate().then(e=>{if($('#uso')&&e.quota)$('#uso').textContent='Espaço usado neste navegador: '+app.tamTxt(e.usage)+' de '+app.tamTxt(e.quota)+'.'}).catch(()=>{});
@@ -813,10 +850,10 @@ V.int=async m=>{
   $('#br').onclick=async()=>{try{if(!hRef)throw new Error('Escolha a pasta primeiro.');if(await hRef.requestPermission({mode:'readwrite'})!=='granted')throw new Error('Permissão negada.');await app.useDir(hRef);precisaAutorizar=false;await redo()}catch(e){say('Falha: '+e.message)}};
   $('#bdg').onclick=async()=>{say('Lendo a pasta...');try{const d=await app.diagnosticarPasta();say('Pasta "'+d.pasta+'": '+d.novoLayout+' dia(s) no formato AAAA/MM/DIA e '+d.antigoLayout+' dia(s) direto na raiz (formato antigo). Registros lidos: '+d.registrosLidos+'. Evidências encontradas: '+d.evidenciasEncontradas+', faltando: '+d.evidenciasFaltando+'.'+(d.problemas.length?' Problemas: '+d.problemas.join('; '):''))}catch(e){say('Falha: '+e.message)}};
   $('#bf').onclick=async()=>{try{const p=await app.verificarPasta(true);say(p.length?'DIVERGÊNCIAS: '+p.map(x=>x.dia+' '+x.problema).join('; '):'A pasta confere com o registro local.')}catch(e){say('Falha: '+e.message)}};
-  $('#bt').onclick=async()=>{try{if(!await app.vazio())throw new Error('Este registro já tem dados. A restauração só funciona em registro vazio.');const d=await escolher();const r=await app.restaurar(d);await store.put('config',{id:'pasta',handle:d});hRef=d;cfg=await app.getConfig();await redo();say('Restaurado: '+r.atividades+' atividades e '+r.evidencias+' evidências. Integridade: '+(r.integridade.ok?'OK':'FALHA')+(r.problemas.length?'. Problemas: '+r.problemas.join('; '):''))}catch(e){if(e.name!=='AbortError')say('Falha: '+e.message)}};
+  $('#bt').onclick=async()=>{try{if(!await app.vazio())throw new Error('Este registro já tem dados. A restauração só funciona em registro vazio.');const d=await escolher();const r=await comSegredo(s=>app.restaurar(d,s));await store.put('config',{id:'pasta',handle:d});hRef=d;cfg=await app.getConfig();await redo();say('Restaurado: '+r.atividades+' atividades e '+r.evidencias+' evidências. Integridade: '+(r.integridade.ok?'OK':'FALHA')+(r.problemas.length?'. Problemas: '+r.problemas.join('; '):''))}catch(e){if(e.name!=='AbortError')say('Falha: '+e.message)}};
   acao($('#bx'),async()=>{
     const d=await app.exportarTudo(),falta=d.evidencias.filter(e=>e.semConteudo).map(e=>e.id);
-    await baixarArquivo('registro-trabalhos-'+RT.dayKey(Date.now())+'.json',JSON.stringify(d),'application/json');
+    const cif=await app.temCifra();await baixarArquivo('registro-trabalhos-'+RT.dayKey(Date.now())+(cif?'.rtb':'.json'),await app.lacrar(JSON.stringify(d)),cif?'application/octet-stream':'application/json');
     await app.marcarBackup();await app.log('exportar.json',{atividades:d.atividades.length,evidenciasSemConteudo:falta.length});
     say('Backup gerado com '+d.atividades.length+' atividade(s) e '+d.evidencias.length+' evidência(s).'+(falta.length?' ATENÇÃO: o arquivo não leva o conteúdo de '+falta.join(', ')+', por ser grande demais ou não estar neste navegador. Confira na pasta de backup.':''));
   });
@@ -830,7 +867,7 @@ V.int=async m=>{
   acao($('#bij'),async()=>{
     const f=$('#ij').files[0];if(!f){$('#im').textContent='Escolha o arquivo JSON.';return}
     try{
-      const o=JSON.parse(await f.text());
+      const cru=await f.text(),o=JSON.parse(await comSegredo(s=>app.abrirTexto(cru,s)));
       if(!o||typeof o!=='object')throw new Error('O arquivo não é um backup deste registro.');
       if(!await perguntar({titulo:'Importar este backup?',ok:'Importar',texto:'Gerado em: '+(o.geradoEm?dh(o.geradoEm):'data desconhecida')+'\n\nAtividades: '+(o.atividades||[]).length+'\nEvidências: '+(o.evidencias||[]).length+'\nDias fechados: '+(o.selos||[]).length+'\nPendências: '+(o.pendencias||[]).length}))return;
       const r=await app.importarTudo(o);
@@ -855,6 +892,7 @@ async function lembrar(){
   await lembrarPend();
   const h=RT.dayKey(Date.now());if(!perto(app.jornadaPara(h,cfg)))return;
   try{if(localStorage.getItem('registro-trabalhos.lembrado')===h)return}catch(e){return}
+  const ap=await app.aparelho();if(ap&&!ap.principal)return;
   if(await store.get('days',h)||!(await app.listar(h)).length)return;
   guardar('lembrado',h);const t='O expediente está terminando. Feche o dia e envie o e-mail.';
   avisar(t,false,{rotulo:'Abrir Hoje',fn:()=>{dia=h;largarEdicao();go('hoje')}});if(atual==='hoje'&&!ocupado())re('hoje');
@@ -876,6 +914,81 @@ function lerRotinas(txt,cats,atuais){
     return{id:j>=0?livres.splice(j,1)[0].id:'R'+(++max),dias,categoria:p[1],texto};
   });
 }
+// ---- Troca com outros aparelhos: pela conta do Azure Den, se ligada lá e aqui, ou por arquivo cifrado
+let ultTroca=0,erroTroca='',confirmarTroca=null,trocando=null;
+const denTroca=()=>{try{return localStorage.getItem('azure-den.sync.trabalhos')==='1'}catch(e){return false}};
+const caixa=async(modo,f)=>{const d=await new Promise((res,rej)=>{const r=indexedDB.open('trabalhos-den',1);r.onupgradeneeded=()=>r.result.createObjectStore('caixa',{keyPath:'id'});r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});try{return await new Promise((res,rej)=>{const q=f(d.transaction('caixa',modo).objectStore('caixa'));q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)})}finally{d.close()}};
+const trocar=(forcar=false)=>trocando||(trocando=trocarJa(forcar).finally(()=>{trocando=null}));
+async function trocarJa(forcar){
+  if(modoSeguro||(!forcar&&Date.now()-ultTroca<20000))return false;ultTroca=Date.now();
+  const ap=await app.aparelho();if(!ap||!denTroca())return false;
+  let mudou=false;erroTroca='';confirmarTroca=null;
+  try{
+    localStorage.setItem('trabalhos-aparelho',ap.uid);
+    for(const x of(await caixa('readonly',c=>c.getAll())).filter(x=>x.id.startsWith('entrada:')&&x.visto!==x.sha)){
+      let p;try{p=JSON.parse(x.texto)}catch(e){continue}
+      const r=await app.mesclar(p);
+      if(r.confirmar){confirmarTroca={p,dias:r.confirmar};continue}
+      mudou=mudou||r.mudou;await caixa('readwrite',c=>c.put({...x,visto:x.sha}));
+    }
+    const p=await app.pacote(),at=await caixa('readonly',c=>c.get('saida'));
+    if(!at||at.sha!==p.sha)await caixa('readwrite',c=>c.put({id:'saida',sha:p.sha,texto:JSON.stringify(p)}));
+  }catch(e){erroTroca=e.message}
+  if(mudou){cfg=await app.getConfig();if(!ocupado()&&!travado)re(atual)}
+  return mudou;
+}
+setInterval(()=>trocar().catch(()=>{}),60000);document.addEventListener('visibilitychange',()=>trocar(true).catch(()=>{}));addEventListener('storage',e=>{if(e.key==='azure-den.sync.trabalhos')trocar(true).catch(()=>{})});
+async function juntar(p){
+  let r=await app.mesclar(p);
+  if(r.confirmar){if(!await confirmarAlinhar(p.aparelho.nome,r.confirmar))return null;r=await app.mesclar(p,{confirmado:true})}
+  cfg=await app.getConfig();return r;
+}
+const confirmarAlinhar=(nome,dias)=>perguntar({titulo:'Acompanhar os fechamentos de "'+nome+'"?',texto:'Este aparelho tem '+dias.length+' dia(s) fechado(s) que não existem no principal, de '+RT.brDate(dias[0])+' a '+RT.brDate(dias[dias.length-1])+'. Os fechamentos feitos aqui serão desfeitos. As atividades não se perdem: seguem para o principal.\n\nBaixe um backup deste aparelho antes de continuar.',ok:'Já tenho o backup, continuar',perigo:true});
+const resumoTroca=r=>r.igual?'Esta cópia é deste mesmo aparelho.':!r.mudou?'Nada novo.':[[r.novas,'novo(s)'],[r.alteradas,'alterado(s)'],[r.apagadas,'apagado(s)'],[r.fechados,'dia(s) fechado(s)'],[r.reabertos,'dia(s) reaberto(s)'],[r.sobras,'para decidir'],[r.conflitos,'conflito(s)']].filter(x=>x[0]).map(x=>x.join(' ')).join(', ')+'.';
+V.apar=async m=>{
+  const ap=await app.aparelho(),out=await app.outrosAparelhos(),cf=await app.conflitos(),so=await app.sobras(),cif=await app.temCifra(),den=denTroca(),temDen=(()=>{try{return Object.keys(localStorage).some(k=>k.startsWith('azure-den.'))}catch(e){return false}})();
+  const ver=(t,x)=>!x?'<i>Não existe</i>':t==='a'?`<p class="pre">${esc(x.texto)}</p><p class="mut">${esc([RT.brDate(x.diaRef)+(x.horaExec?' às '+x.horaExec:''),x.categoria,x.status,app.docsTxt(x).join(', '),x.obs&&'Observação: '+x.obs].filter(Boolean).join(', '))}</p>`:t==='e'?`<p>${esc(x.legenda||x.nome)}</p><p class="mut">${esc(x.nome)}</p>`:`<p>${esc(x.titulo)}</p><p class="mut">${esc([PST[x.status],x.prazo&&'prazo '+RT.brDate(x.prazo),x.baixa&&'baixa em '+RT.brDate(x.baixa),x.docRef,x.excluida&&'excluída'].filter(Boolean).join(', '))}</p>`;
+  m.innerHTML=`<h2>Aparelhos</h2>
+  ${!ap?`<section class="card"><h3 class="tit">Usar em mais de um aparelho</h3><p>Desligado. Nada sai deste aparelho.</p><p>Ao ligar, um aparelho é o <b>principal</b>: só ele fecha os dias, para existir uma única sequência de fechamentos. Os outros registram, editam e enviam o e-mail.</p><p>As fotos e os arquivos ficam no aparelho em que foram anexados. Os outros veem só a legenda.</p><div class="row"><button id="apL" class="pri">Ligar neste aparelho</button></div></section>`
+  :`<section class="card"><h3 class="tit">${esc(ap.nome)}</h3><p>${ap.principal?'<b class="ok">Principal.</b> É aqui que os dias são fechados.':'<b>Secundário.</b> Os dias são fechados no principal.'}</p>${out.length?`<ul>${out.map(o=>`<li><b>${esc(o.nome)}</b>${o.principal?' (principal)':''}: última cópia de ${esc(dh(o.em))}</li>`).join('')}</ul>`:'<p class="mut">Nenhum outro aparelho recebido ainda.</p>'}${erroTroca?`<p class="bad" role="alert">${esc(erroTroca)}</p>`:''}<div class="row"><button id="apT" class="sec">${ap.principal?'Deixar de ser o principal':'Tornar este o principal'}</button><button id="apD" class="sec">Desligar neste aparelho</button></div></section>
+  ${confirmarTroca?`<section class="card wa"><p>O principal "${esc(confirmarTroca.p.aparelho.nome)}" chegou, mas este aparelho tem ${confirmarTroca.dias.length} dia(s) fechado(s) que ele não conhece.</p><div class="row"><button id="apC">Resolver</button></div></section>`:''}
+  <section class="card"><h3 class="tit">Pela conta do Azure Den</h3>${den?'<p><b class="ok">Ligada.</b> Os textos saem cifrados deste aparelho pela conta do Den. A troca acontece com o Den aberto.</p><div class="row"><button id="apN" class="sec">Trocar agora</button></div>':`<p>Desligada. ${temDen?'Para ligar, abra o Azure Den, Aparelhos, e marque Registro de Trabalhos na sincronização.':'Este navegador não tem o Azure Den. Use o arquivo abaixo.'}</p><p class="mut">Com ela ligada, o app deixa de ser só local. Confirme antes se a empresa permite guardar estes dados fora dela.</p>`}</section>
+  <section class="card"><h3 class="tit">Por arquivo</h3><p>Leve o arquivo ao outro aparelho e junte lá. ${cif?'Ele sai cifrado com a senha do backup.':'Configure antes a senha em Proteção: a cópia só sai cifrada.'}</p><div class="row"><button id="apB" class="sec"${cif?'':' disabled'}>Baixar cópia deste aparelho</button></div><label for="apF">Juntar a cópia de outro aparelho</label><input type="file" id="apF" accept=".rtb,.json"></section>`}
+  ${so.length?`<section class="card"><h3 class="tit">Chegaram depois do fechamento (${so.length})</h3><p class="mut">Dia fechado não muda. ${ap&&ap.principal?'Traga para hoje, com a data original no texto, ou descarte.':'A decisão é feita no aparelho principal.'}</p>${so.map(x=>`<div class="rot"><span>${ver('a',x.atividade)}<span class="mut">De ${esc(x.de)}${x.tipo==='edicao'?', versão diferente da fechada':x.tipo==='evidencia'?', evidência anexada depois':''}${(x.evs||[]).length?', '+x.evs.length+' evidência(s)':''}</span></span>${ap&&ap.principal?`<span class="acoes"><button data-st="${esc(x.id)}">Trazer para hoje</button><button data-sd="${esc(x.id)}">Descartar</button></span>`:''}</div>`).join('')}</section>`:''}
+  ${cf.length?`<section class="card"><h3 class="tit">Alterados nos dois aparelhos (${cf.length})</h3><p class="mut">Escolha qual versão vale. A escolha segue para o outro aparelho.</p>${cf.map((c,i)=>`<div class="par"><div><b>Neste aparelho</b>${ver(c.tipo,c.meu)}<button class="b sec" data-cm="${i}">Ficar com esta</button></div><div><b>${esc(c.nome)}</b>${ver(c.tipo,c.outro)}<button class="b sec" data-co="${i}">Ficar com esta</button></div></div>`).join('')}</section>`:''}
+  <p id="apM" class="mut" role="status"></p>`;
+  const say=t=>{if($('#apM'))$('#apM').textContent=t},falha=e=>{say('Falha: '+e.message);avisar(e.message,true)},redo=()=>re('apar'),faz=(q,f)=>acao($(q),async()=>{try{await f()}catch(e){falha(e)}});
+  faz('#apL',async()=>{const v=await perguntar({titulo:'Ligar este aparelho',texto:'Escolha um só principal. O indicado é o PC do trabalho, onde você fecha o dia.',ok:'Ligar',campos:[{id:'nome',rotulo:'Nome deste aparelho',obrigatorio:true,dica:'PC do trabalho'},{id:'p',rotulo:'Função',opcoes:['Principal: fecha os dias','Secundário: só registra']}]});if(!v)return;await app.ativarSync({nome:v.nome,principal:v.p.startsWith('Principal')});await trocar(true);await redo()});
+  faz('#apT',async()=>{if(!await perguntar({titulo:ap.principal?'Deixar de ser o principal?':'Tornar este o principal?',texto:'Só um aparelho pode ser o principal. '+(ap.principal?'Depois, torne outro aparelho o principal.':'Antes, tire essa função do principal atual e espere a cópia dele chegar aqui.'),ok:'Continuar'}))return;await app.trocarPrincipal();await trocar(true);await redo()});
+  faz('#apD',async()=>{if(!await perguntar({titulo:'Desligar neste aparelho?',texto:'Os registros continuam aqui, mas param de ser trocados. A última cópia cifrada continua na conta do Azure Den; desligue lá também.',ok:'Desligar',perigo:true}))return;await app.desativarSync();try{localStorage.removeItem('trabalhos-aparelho')}catch(e){}try{await caixa('readwrite',c=>c.clear())}catch(e){}await redo()});
+  faz('#apC',async()=>{const c=confirmarTroca;if(!await confirmarAlinhar(c.p.aparelho.nome,c.dias))return;const r=await app.mesclar(c.p,{confirmado:true});cfg=await app.getConfig();await trocar(true);await redo();say(resumoTroca(r))});
+  faz('#apN',async()=>{await trocar(true);await redo();say(erroTroca?'':'Cópia atualizada. O Azure Den leva ao outro aparelho quando estiver aberto.')});
+  faz('#apB',async()=>{await baixarArquivo('copia-'+ap.nome.replace(/[^\p{L}\d]+/gu,'-')+'-'+RT.dayKey(Date.now())+'.rtb',await app.lacrar(JSON.stringify(await app.pacote())),'application/octet-stream');say('Cópia baixada.')});
+  if($('#apF'))$('#apF').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{const t=await f.text(),r=await juntar(JSON.parse(await comSegredo(s=>app.abrirTexto(t,s))));if(!r)return;await redo();say(resumoTroca(r))}catch(x){falha(x instanceof SyntaxError?new Error('O arquivo não é uma cópia de aparelho.'):x)}};
+  const lista=(a,f)=>m.querySelectorAll('['+a+']').forEach(b=>acao(b,async()=>{try{await f(b);await trocar(true);await redo()}catch(e){falha(e)}}));
+  lista('data-st',b=>app.resolverSobra(b.dataset.st,true));lista('data-sd',async b=>{if(await perguntar({titulo:'Descartar este registro?',texto:'Ele não entra no histórico e sai também do outro aparelho.',ok:'Descartar',perigo:true}))await app.resolverSobra(b.dataset.sd,false)});
+  lista('data-cm',b=>{const c=cf[+b.dataset.cm];return app.resolverConflito(c.k,c.uid,'meu')});lista('data-co',b=>{const c=cf[+b.dataset.co];return app.resolverConflito(c.k,c.uid,'outro')});
+};
+// ---- Proteção
+const mostrarCodigo=async c=>{while(!await perguntar({titulo:'Código de recuperação',texto:c+'\n\nAnote e guarde fora deste aparelho. Ele abre o registro se você esquecer o PIN e abre os backups se esquecer a senha. Não será mostrado de novo.',ok:'Já anotei'})){}};
+V.prot=async m=>{
+  const t=await app.travaInfo(),s=app.status();travaCfg=t;
+  m.innerHTML=`<h2>Proteção</h2>${!t?`<section class="card"><h3 class="tit">PIN e senha do backup</h3><p>Ainda não configurados. Com eles:</p><ul><li>o app pede o PIN ao abrir e depois de 5 minutos sem uso;</li><li>os textos da pasta de backup ficam cifrados, inclusive motivos de ausência e observações internas;</li><li>o app grava um backup cifrado a cada fechamento e um completo por semana.</li></ul><div class="row"><button id="prC" class="pri">Configurar</button></div></section>`
+  :`<section class="card"><h3 class="tit">Bloqueio por PIN</h3><label class="op"><input type="checkbox" id="prA"${t.ativa?' checked':''}> Pedir o PIN ao abrir e sem uso</label><label for="prM">Bloquear depois de</label><select id="prM" style="width:auto">${[1,5,15,30].map(x=>`<option value="${x}"${t.minutos===x?' selected':''}>${x} minuto${x>1?'s':''}</option>`).join('')}</select><div class="row"><button id="prB" class="pri"${t.ativa?'':' disabled'}>Bloquear agora</button><button id="prP" class="sec">Trocar o PIN</button></div></section>
+  <section class="card"><h3 class="tit">Senha do backup</h3><p><b class="ok">Ligada.</b> Pasta e arquivos de backup saem cifrados (AES-256). As evidências ficam abertas na pasta, para você poder usá-las.</p><p class="mut">Quem perde a senha e o código não abre mais os backups. Trocar a senha gera um código novo; backups antigos seguem com a senha e o código antigos.</p><div class="row"><button id="prS" class="sec">Trocar senha e código</button><button id="prX" class="sec">Remover a proteção</button></div></section>`}
+  <section class="card"><h3 class="tit">O que isto protege</h3><p>O PIN impede que alguém use o app no seu lugar. Ele não cifra o banco do navegador: quem tiver a sua conta do Windows e conhecimento técnico ainda pode lê-lo. Bloqueie também o computador ao sair.</p>${t&&!s.pasta?'<p class="wa">Sem pasta de backup escolhida, o backup automático não acontece. Escolha em Backup.</p>':''}</section><p id="prm" class="mut" role="status"></p>`;
+  const falha=e=>avisar(e.message,true),faz=(q,f)=>acao($(q),async()=>{try{await f()}catch(e){falha(e)}});
+  const config=async tit=>{const v=await perguntar({titulo:tit,texto:'A senha do backup precisa de pelo menos 10 caracteres. Use uma que você não usa em outro lugar.',ok:'Salvar',campos:[{id:'p',rotulo:'PIN, de 4 a 8 números',tipo:'password',obrigatorio:true},{id:'p2',rotulo:'Repita o PIN',tipo:'password',obrigatorio:true},{id:'s',rotulo:'Senha do backup',tipo:'password',obrigatorio:true},{id:'s2',rotulo:'Repita a senha',tipo:'password',obrigatorio:true}]});
+    if(!v)return;if(v.p!==v.p2)throw new Error('Os PINs não são iguais.');if(v.s!==v.s2)throw new Error('As senhas não são iguais.');
+    const c=await app.configurarProtecao({pin:v.p,senha:v.s});ultimoUso=Date.now();await mostrarCodigo(c);travaCfg=await app.travaInfo();app.backupSemanal().catch(()=>{});await re('prot')};
+  const pede=async tit=>{const v=await perguntar({titulo:tit,ok:'Continuar',campos:[{id:'p',rotulo:'PIN atual',tipo:'password',obrigatorio:true}]});if(!v)return false;if(!await app.conferirPin(v.p))throw new Error('PIN incorreto.');return true};
+  faz('#prC',()=>config('Configurar a proteção'));faz('#prS',async()=>{if(await pede('Trocar senha e código'))await config('Nova senha e novo PIN')});
+  faz('#prP',async()=>{if(!await pede('Trocar o PIN'))return;const v=await perguntar({titulo:'PIN novo',ok:'Salvar',campos:[{id:'a',rotulo:'PIN novo, de 4 a 8 números',tipo:'password',obrigatorio:true},{id:'b',rotulo:'Repita',tipo:'password',obrigatorio:true}]});if(!v)return;if(v.a!==v.b)throw new Error('Os PINs não são iguais.');await app.trocarPin(v.a);avisar('PIN trocado.')});
+  faz('#prX',async()=>{if(await pede('Remover a proteção')&&await perguntar({titulo:'Remover a proteção?',texto:'O app deixa de pedir o PIN, e os textos da pasta de backup voltam a ser gravados abertos.',ok:'Remover',perigo:true})){await app.removerProtecao();travaCfg=null;await re('prot')}});
+  acao($('#prB'),async()=>{await gravarRascunho();bloquear()});
+  const aj=async()=>{try{if(!$('#prA').checked&&!await pede('Desligar o bloqueio')){await re('prot');return}await app.ajustarTrava({ativa:$('#prA').checked,minutos:+$('#prM').value});await re('prot')}catch(e){falha(e);await re('prot')}};
+  if($('#prA')){$('#prA').onchange=aj;$('#prM').onchange=async()=>{try{await app.ajustarTrava({ativa:t.ativa,minutos:+$('#prM').value});await re('prot')}catch(e){falha(e)}}}
+};
 V.cfg=async m=>{
   const j=c=>c.join('\n'),hojeK=RT.dayKey(Date.now()),jv=[...cfg.jornadas].filter(x=>x.desde<=hojeK).sort((a,b)=>a.desde<b.desde?1:-1)[0]||{dias:['','','','','','','']},jf=cfg.jornadas.filter(x=>x.desde>hojeK),sem=['dom','seg','ter','qua','qui','sex','sáb'];
   m.innerHTML=`<h2>Configurações</h2><div class="card"><label for="nm">Seu nome (vai no assunto do e-mail)</label><input id="nm" value="${esc(cfg.nome||'')}"><label for="p">Para (um e-mail por linha)</label><textarea id="p" rows="3">${esc(j(cfg.para))}</textarea><label for="c">Cc</label><textarea id="c" rows="2">${esc(j(cfg.cc))}</textarea><label for="ca">Categorias (uma por linha)</label><textarea id="ca" rows="6">${esc(j(cfg.categorias))}</textarea><label for="mSau">Saudação do e-mail</label><input id="mSau" value="${esc(cfg.modeloEmail.saudacao)}"><label for="mAb">Abertura do e-mail (use {quando} para a data)</label><input id="mAb" value="${esc(cfg.modeloEmail.abertura)}"><label for="mAss">Assinatura (última linha do e-mail)</label><input id="mAss" value="${esc(cfg.modeloEmail.assinatura)}"><label for="td">Tipos de documento (um por linha)</label><textarea id="td" rows="5">${esc(j(cfg.tiposDoc))}</textarea><label for="at">Atalhos (Categoria | texto, um por linha)</label><textarea id="at" rows="3">${esc(cfg.atalhos.map(t=>t.categoria+' | '+t.texto).join('\n'))}</textarea><label for="rot">Rotinas (dias | Categoria | texto, uma por linha)</label><p class="mut" style="margin:0 0 4px">Dias: seg, ter, qua, qui, sex, sáb, dom, úteis ou todos. Exemplo: seg, qua | Reunião | Reunião de alinhamento.</p><textarea id="rot" rows="3">${esc(cfg.rotinas.map(r=>diasTxt(r.dias)+' | '+r.categoria+' | '+r.texto).join('\n'))}</textarea>${Fala?'<label><input type="checkbox" id="dit"'+(ditadoLigado()?' checked':'')+'> Ditado por voz neste aparelho</label><p class="mut" style="margin:0">O Chrome envia o áudio ao Google para transcrever. Deixe desligado no PC do trabalho.</p>':''}<h3 class="tit" style="margin-top:18px">Jornada</h3><p class="mut" style="margin:0 0 4px">Uma por dia da semana, como 08x17:30. Vazio significa dia sem jornada. Dias antes da data de início não mudam.</p><div class="jor">${[1,2,3,4,5,6,0].map(d=>`<div><label for="jo${d}">${RT.weekday('2026-11-0'+(d+1))}</label><input id="jo${d}" value="${esc(jv.dias[d]||'')}"></div>`).join('')}<div><label for="jde">Vale a partir de</label><input type="date" id="jde" value="${RT.dayKey(Date.now())}"></div></div>${jf.map(x=>`<div class="rot"><span><b>A partir de ${RT.brDate(x.desde)}</b><br><span class="mut">${esc(x.dias.map((h,i)=>h&&sem[i]+' '+h).filter(Boolean).join(', ')||'sem jornada')}</span></span><span class="acoes"><button data-rj="${x.desde}">Retirar</button></span></div>`).join('')}${'Notification' in window?'<label><input type="checkbox" id="not"'+(avisoLigado()?' checked':'')+'> Avisos do sistema: pendências do dia e 15 minutos antes da saída</label><p class="mut" style="margin:0">Só funciona com o app aberto, mesmo em segundo plano.</p>':''}<div class="row"><button id="bs">Salvar configurações</button></div><p id="cm" class="mut"></p></div>`;
@@ -917,7 +1030,7 @@ const NAV=[
   {id:'pend',nome:'Pendências',abas:[['pend','Pendências'],['docs','Documentos']]},
   {id:'email',nome:'E-mail',abas:[['email','E-mail e dossiê']]},
   {id:'rel',nome:'Relatórios',abas:[['painel','Painel'],['rel','Relatório mensal'],['hist','Histórico']]},
-  {id:'ajustes',nome:'Ajustes',abas:[['cfg','Configurações'],['int','Backup'],['selos','Conferência'],['guia','Guia']]}];
+  {id:'ajustes',nome:'Ajustes',abas:[['cfg','Configurações'],['int','Backup'],['prot','Proteção'],['apar','Aparelhos'],['selos','Conferência'],['guia','Guia']]}];
 function marcarNav(id){
   const g=NAV.find(x=>x.abas.some(a=>a[0]===id));
   nav.querySelectorAll('button[data-id]').forEach(b=>g&&b.dataset.id===g.id?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));
@@ -933,7 +1046,7 @@ function go(id){
   marcarNav(id);
   return filaTelas=filaTelas.then(async()=>{
     if(minha!==vez)return;
-    try{await gravarRascunho();await V[id](main);resumirDen()}
+    try{await gravarRascunho();await V[id](main);resumirDen();trocar().catch(()=>{})}
     catch(e){main.innerHTML='<div class="card"><b class="bad">Erro ao abrir esta tela.</b><p>'+esc(e.message)+'</p><p class="mut">Recarregue a página. Se o problema continuar, me envie esta mensagem.</p></div>'}
   });
 }
@@ -1005,6 +1118,7 @@ setTimeout(async()=>{
   if(pastaAutorizada){
     try{await app.useDir(hRef);alertaPasta=await app.verificarPasta()}
     catch(e){alertaPasta=[{dia:'',problema:'verificação não concluída: '+e.message}]}
+    app.backupSemanal().catch(()=>{});
   }
   // Não redesenha a tela enquanto a pessoa digita: mostra só o aviso.
   if(!digitando())re('hoje');

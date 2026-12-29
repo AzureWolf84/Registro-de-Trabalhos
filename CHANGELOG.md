@@ -1,5 +1,13 @@
 # Histórico de versões
 
+## 1.13.0 (2026-12-28)
+- PIN ao abrir e depois de um tempo sem uso, com código de recuperação e espera após cinco erros.
+- Senha do backup: textos da pasta e arquivos saem cifrados (AES-256). Backup leve a cada fechamento e completo por semana.
+- Uso em mais de um aparelho, desligado de fábrica: um é o principal e fecha os dias; os outros registram.
+- Troca pela conta do Azure Den, se ligada lá e aqui, ou por arquivo cifrado. Fotos e arquivos ficam no aparelho de origem.
+- Alteração nos dois aparelhos mostra as duas versões. Registro que chega depois do fechamento espera sua decisão.
+- Aviso quando houver registros com mais de cinco anos. O app não apaga nada.
+
 ## 1.12.0 (2026-12-28)
 - Ligação com o Tarefas-App no mesmo navegador, só para as categorias escolhidas. Em navegadores diferentes, por arquivo.
 - Criar, editar e mover pendências aqui. Na baixa, o app pergunta se conclui também no Tarefas-App.

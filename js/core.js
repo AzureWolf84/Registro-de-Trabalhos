@@ -119,7 +119,7 @@ function criarTrava(nome){
   };
 }
 
-const VERSAO_APP='1.12.0';
+const VERSAO_APP='1.13.0';
 const DEF={id:'main',nome:'',
   para:[],
   cc:[],
@@ -188,10 +188,10 @@ function makeApp(store,now=()=>Date.now()){
   }
   // Recalcula o hash do conteúdo de cada evidência. Lê uma por vez para não carregar tudo na memória.
   async function conferirFotos(dia){
-    const p=[];
+    const p=[],ap=await store.get('config','aparelho'),uid=ap&&ap.uid;
     for(const e of(await store.all('evidences')).filter(x=>!dia||x.diaRef===dia)){
       const b=await store.get('evidenceBytes',e.id);
-      if(!b||!b.bytes)p.push({id:e.id,dia:e.diaRef,problema:'conteúdo ausente'});
+      if(!b||!b.bytes){if(!e.ap||e.ap===uid)p.push({id:e.id,dia:e.diaRef,problema:'conteúdo ausente'})}
       else if(await sha256(b.bytes)!==e.hash)p.push({id:e.id,dia:e.diaRef,problema:'conteúdo alterado'});
     }
     return p;
@@ -206,7 +206,12 @@ function makeApp(store,now=()=>Date.now()){
     return{audit:a,chain:c,fotos,ok:a.ok&&c.ok&&!(fotos&&fotos.length)};
   }
   const STATUS=['Concluída','Em andamento','Aguardando'],DOCS=['RO','DC','Requisição','POP','Outro'];
-  async function nextId(p='A'){const s=(await store.get('config','seq'))||{id:'seq'};s[p]=(s[p]||0)+1;await store.put('config',s);return p+String(s[p]).padStart(6,'0')}
+  // Fora do aparelho principal, a numeração usa a faixa do aparelho (milhões), que nunca repete a de outro.
+  async function nextId(p='A'){
+    const ap=await store.get('config','aparelho'),b=ap&&ap.bloco||0,c=b?p+b:p,s=(await store.get('config','seq'))||{id:'seq'};let id;
+    do{s[c]=(s[c]||0)+1;id=p+String(b*1e6+s[c]).padStart(6,'0')}while(await store.get(p==='A'?'activities':'evidences',id));
+    await store.put('config',s);return id;
+  }
   async function checkOpen(k){
     if(await store.get('days',k))throw new Error('Dia '+brDate(k)+' fechado: use retificação.');
     const u=await ultimoSelado();
@@ -551,7 +556,8 @@ function makeApp(store,now=()=>Date.now()){
     return Object.keys(primeiro).filter(k=>Date.parse(primeiro[k])<lim).sort();
   }
   async function selar(k,lote){
-    const hoje=dayKey(now());
+    const hoje=dayKey(now()),ap=await store.get('config','aparelho');
+    if(ap&&!ap.principal)throw new Error('Este aparelho não fecha dias. Feche no aparelho principal.');
     if(!isDia(k))throw new Error('Data inválida.');
     if(k>hoje)throw new Error('Não é possível fechar dia futuro.');
     if(await store.get('days',k))throw new Error('Dia já fechado.');
@@ -595,6 +601,7 @@ function makeApp(store,now=()=>Date.now()){
       }
       await selar(d.dia,lote);feitos.push(d.dia);
     }
+    try{await backupNaPasta(false)}catch(e){await log('backup.falha',{erro:String(e.message).slice(0,120)})}
     return feitos;
   }
   const PRAZO=10*60000;
@@ -853,7 +860,7 @@ function makeApp(store,now=()=>Date.now()){
     const{c,formato,miniaturas}=await prepararCorpo(k,op),N='\r\n',id=(await sha256(k+now())).slice(0,20),B=x=>'=_'+x+'_'+id,minis=[],anexos=[],faltam=[];
     if(miniaturas)for(const e of c.evidencias){const b=await miniatura(e.id);if(b)minis.push([e,b])}
     for(const e of c.evidencias)if(c.anexos.has(e.id)){const b=await conteudo(e.id);if(b&&await sha256(b)===(await store.get('evidences',e.id)).hash)anexos.push([e,b]);else faltam.push(e.arquivo)}
-    if(faltam.length)throw new Error('O conteúdo de '+faltam.join(', ')+' não está íntegro neste aparelho. Desmarque para continuar.');
+    if(faltam.length)throw new Error('O conteúdo de '+faltam.join(', ')+' não está disponível ou íntegro neste aparelho. Desmarque para continuar.');
     const cid=e=>e.id+'.'+id+'@registro',tem=new Set(minis.map(x=>x[0].id)),P=[];
     const corpo=(tipo,t)=>'Content-Type: '+tipo+'; charset=utf-8'+N+'Content-Transfer-Encoding: base64'+N+N+dobrar(b64(u8t(t)))+N;
     P.push('X-Unsent: 1'+N+(c.para.length?'To: '+endereco(c.para)+N:'')+(c.cc.length?'Cc: '+endereco(c.cc)+N:'')+'Subject: '+cabecalho(c.assunto)+N+'MIME-Version: 1.0'+N+'Content-Type: multipart/mixed; boundary="'+B('M')+'"'+N+N);
@@ -951,7 +958,7 @@ function makeApp(store,now=()=>Date.now()){
         H.push('<h2 class="pag" style="page-break-before:always">Anexo fotográfico</h2><p>Imagens reduzidas para este documento. O arquivo original fica preservado sem alteração, com o código SHA-256 da tabela acima.</p>');
         for(const e of r.ev){
           const v=vis.get(e.id)||{paginas:[]},cab='<b>'+escH(e.id)+'</b> '+escH(e.legenda||e.nome);
-          if(!v.paginas.length){H.push('<p>'+cab+'<br><i>'+(fotos.has(e.id)?'Conteúdo indisponível.':v.erro?'Não foi possível mostrar o arquivo: '+escH(v.erro):'Arquivo sem visualização ('+escH(e.nome)+'), disponível no original.')+'</i></p>');continue}
+          if(!v.paginas.length){H.push('<p>'+cab+'<br><i>'+(fotos.has(e.id)?'Conteúdo indisponível.':!vis.has(e.id)&&e.apNome?'Arquivo guardado em outro aparelho ('+escH(e.apNome)+').':v.erro?'Não foi possível mostrar o arquivo: '+escH(v.erro):'Arquivo sem visualização ('+escH(e.nome)+'), disponível no original.')+'</i></p>');continue}
           v.paginas.forEach((p,i)=>H.push(e.tipo==='application/pdf'?'<div class="pag"><p>'+cab+', página '+(i+1)+' de '+v.paginas.length+'</p><img src="'+escH(p)+'" alt=""></div>':'<div class="foto"><p>'+cab+(e.tipo.startsWith('video/')?' (quadro do vídeo)':'')+'</p><img src="'+escH(p)+'" alt=""></div>'));
         }
       }
@@ -1122,7 +1129,7 @@ function makeApp(store,now=()=>Date.now()){
     return!(await store.keys('config')).some(id=>String(id).startsWith('ausencia-'));
   }
   const maiorSeq=(letra,registros,eventos)=>{
-    let m=0;const re=new RegExp('^'+letra+'(\\d+)$'),v=id=>{const r=re.exec(String(id||''));if(r)m=Math.max(m,+r[1])};
+    let m=0;const re=new RegExp('^'+letra+'(\\d+)$'),v=id=>{const r=re.exec(String(id||''));if(r&&+r[1]<1e9)m=Math.max(m,+r[1])};
     registros.forEach(x=>v(x.id));eventos.forEach(e=>{const d=e.data||{};v(d.id);v(d.atividade)});return m;
   };
   function validarDados({atividades,evidencias,selos,pendencias,auditoria,extras}){
@@ -1254,7 +1261,7 @@ function makeApp(store,now=()=>Date.now()){
     }
     if(o.atividades.length===0&&!o.ausencia)erro('O arquivo não tem atividades nem ausência.');
     const seq=(await store.get('config','seq'))||{id:'seq'};
-    for(const a of o.atividades){await store.put('activities',a);seq.A=Math.max(seq.A||0,+a.id.slice(1))}
+    for(const a of o.atividades){await store.put('activities',a);if(+a.id.slice(1)<1e9)seq.A=Math.max(seq.A||0,+a.id.slice(1))}
     await store.put('config',seq);
     if(o.atividades.length===0&&o.ausencia)await store.put('config',{...o.ausencia,id:'ausencia-'+k});
     if(o.envio)await store.put('config',{...o.envio,id:'envio-'+k});
@@ -1383,7 +1390,7 @@ function makeApp(store,now=()=>Date.now()){
     return{dia:k,atividades:await listar(k),evidencias:ev.map(e=>{const{bytes,gravada,...m}=e;return{...m,arquivo:evPath(e)}}),ausencia:(await store.get('config','ausencia-'+k))||null,envio:(await store.get('config','envio-'+k))||null,anulacao:await opc('ausencia-anulada-'+k),retrato:await opc('retrato-'+k),parcial:await opc('parcial-'+k),versoes:await versoesDoDia(k)};
   }
   async function syncDay(k){
-    const txt=canon(await dayRecord(k));
+    const txt=await lacrar(canon(await dayRecord(k)));
     await wf(dir,dp(k)+'/registro.json',txt);
     if(await sha256(await(await rd(dir,dp(k)+'/registro.json')).text())!==await sha256(txt))throw new Error('Releitura divergente em '+k);
     for(const e of(await store.all('evidences')).filter(x=>x.diaRef===k&&!x.gravada)){
@@ -1397,10 +1404,10 @@ function makeApp(store,now=()=>Date.now()){
     try{
       await limparPasta();
       for(const k of[...st.pend].sort()){await syncDay(k);st.pend.delete(k)}
-      await wf(dir,'config.json',canon(await getConfig()));
-      await wf(dir,'auditoria.log',(await audit()).map(canon).join('\n'));
-      await wf(dir,'selos.json',canon((await store.all('days')).sort((x,y)=>x.day<y.day?-1:1)));
-      await wf(dir,'pendencias.json',canon(await store.all('pendings')));
+      await wf(dir,'config.json',await lacrar(canon(await getConfig())));
+      await wf(dir,'auditoria.log',await lacrar((await audit()).map(canon).join('\n')));
+      await wf(dir,'selos.json',await lacrar(canon((await store.all('days')).sort((x,y)=>x.day<y.day?-1:1))));
+      await wf(dir,'pendencias.json',await lacrar(canon(await store.all('pendings'))));
       for(const pp of await store.all('pendings'))for(const f of pp.fotos||[]){const mk='pfoto-'+f.id;if(await store.get('config',mk))continue;const bb=await store.get('evidenceBytes',f.id);if(!bb)continue;await wf(dir,'fotos-pendencias/'+f.id.replace(/[^A-Za-z0-9-]/g,'_')+'.bin',bb.bytes);await store.put('config',{id:mk,em:new Date(now()).toISOString()})}
       st.ultima=new Date(now()).toISOString();st.erro=null;await fila();return true;
     }catch(e){st.erro=e.message;await fila();await log('backup.falha',{erro:e.message.slice(0,120)});return false}
@@ -1408,7 +1415,8 @@ function makeApp(store,now=()=>Date.now()){
   // Uma pasta só pode receber a continuação do mesmo registro: nunca gravar por cima de backup alheio ou mais novo.
   async function conferirPasta(h){
     let txt;
-    try{txt=await(await rd(h,'auditoria.log')).text()}catch(e){
+    try{txt=await abrirTexto(await(await rd(h,'auditoria.log')).text())}catch(e){
+      if(e&&e.name==='PrecisaSenha')throw new Error('Esta pasta tem um backup protegido com outra senha. Nada foi gravado nela. Escolha outra pasta ou restaure esse backup em um registro vazio.');
       if(e&&e.name==='NotFoundError'){
         try{await h.getFileHandle('selos.json')}catch(x){return}
       }
@@ -1456,7 +1464,7 @@ function makeApp(store,now=()=>Date.now()){
     let novo=0,antigo=0,reg=0,evE=0,evF=0;
     for(const[dk,{handle,layout}] of mapa){
       if(layout==='novo')novo++;else antigo++;
-      try{JSON.parse(await(await(await handle.getFileHandle('registro.json')).getFile()).text());reg++}catch(e){probs.push(dk+': registro.json ausente ou ilegível')}
+      try{JSON.parse(await abrirTexto(await(await(await handle.getFileHandle('registro.json')).getFile()).text()));reg++}catch(e){probs.push(dk+': registro.json ausente ou ilegível')}
     }
     for(const e of await store.all('evidences')){
       if(!e.gravada)continue;
@@ -1470,7 +1478,7 @@ function makeApp(store,now=()=>Date.now()){
     const p=[],mapa=await achaDias(dir);
     for(const k of[...new Set((await store.all('activities')).map(a=>a.diaRef))].sort()){
       if(st.pend.has(k))continue;
-      try{if(await sha256(canon(await dayRecord(k)))!==await sha256(await(await(await mapa.get(k).handle.getFileHandle('registro.json')).getFile()).text()))p.push({dia:k,problema:'registro.json difere do registro local'})}
+      try{if(await sha256(canon(await dayRecord(k)))!==await sha256(await abrirTexto(await(await(await mapa.get(k).handle.getFileHandle('registro.json')).getFile()).text())))p.push({dia:k,problema:'registro.json difere do registro local'})}
       catch(e){p.push({dia:k,problema:'registro.json ausente ou ilegível'})}
     }
     for(const e of await store.all('evidences')){
@@ -1482,10 +1490,12 @@ function makeApp(store,now=()=>Date.now()){
     }
     await log('pasta.verificar',{divergencias:p.length});return p;
   }
-  async function restaurar(root){
+  async function restaurar(root,segredo){
     if(!await vazio())throw new Error('Restauração só em armazenamento vazio.');
     const r={atividades:0,evidencias:0,problemas:[]};
-    const txt=async(d,n)=>(await(await d.getFileHandle(n)).getFile()).text();
+    const txt=async(d,n)=>abrirTexto(await(await(await d.getFileHandle(n)).getFile()).text(),segredo);
+    // Pasta protegida: pede a senha antes de ler o resto.
+    try{await txt(root,'selos.json')}catch(e){if(e.name==='PrecisaSenha')throw e}
     const le=async(n,padrao)=>{try{return JSON.parse(await txt(root,n))}catch(e){r.problemas.push(n+' ausente ou ilegível');return padrao}};
     const mapa=await achaDias(root),atividades=[],evidencias=[],extras=[],bytes=new Map();
     for(const[dk,{handle:dh}] of mapa){
@@ -1517,11 +1527,11 @@ function makeApp(store,now=()=>Date.now()){
     await log('pasta.restaurar',{atividades:r.atividades,evidencias:r.evidencias,problemas:r.problemas.length});
     r.integridade=await verifyAll();return r;
   }
-  async function exportarTudo(){
+  async function exportarTudo(mb=250){
     const b64=u=>{let s='';for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s)};
     // Um arquivo JSON não passa de ~500 MB no navegador. Do menor para o maior, o que não couber fica só na pasta.
-    let livre=250*1024*1024;const cabe=new Set();
-    for(const e of(await store.all('evidences')).sort((a,b)=>a.tamanho-b.tamanho))if(e.tamanho<=livre){cabe.add(e.id);livre-=e.tamanho}
+    let livre=mb*1024*1024;const cabe=new Set();
+    for(const e of(await store.all('evidences')).sort((a,b)=>a.tamanho-b.tamanho))if(mb&&e.tamanho<=livre){cabe.add(e.id);livre-=e.tamanho}
     return{versao:1,versaoApp:VERSAO_APP,geradoEm:new Date(now()).toISOString(),config:await getConfig(),atividades:await store.all('activities'),
       evidencias:await Promise.all((await store.all('evidences')).map(async e=>{if(!cabe.has(e.id))return{...e,base64:null,semConteudo:true,grande:true};const r=await store.get('evidenceBytes',e.id);return r&&r.bytes?{...e,base64:b64(r.bytes)}:{...e,base64:null,semConteudo:true}})),selos:await store.all('days'),pendencias:await store.all('pendings'),auditoria:await audit(),
       pendenciasFotos:await Promise.all((await store.all('pendings')).flatMap(p=>(p.fotos||[]).map(f=>f.id)).map(async id=>{const r=await store.get('evidenceBytes',id);return r?{id,base64:b64(r.bytes)}:null})).then(a=>a.filter(Boolean)),
@@ -1533,7 +1543,7 @@ function makeApp(store,now=()=>Date.now()){
   }
   // Tudo que grava passa por uma fila única; as funções internas chamam umas às outras sem a fila, então não há impasse.
   const S=f=>(...a)=>travaOp(()=>f(...a));
-  const seguro=Object.fromEntries(Object.entries({setConfig,criar,editar,excluir,anexar,removerEv,iniciar,useDir,setDir,flush,restaurar,importarTudo,migrarEvidencias,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,importarPendencias,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,salvarRascunho,limparRascunho,copiarDiaAnterior,vincularPendencia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,editarLegenda,fecharAte,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,importarPonto,gravarPonto,criarPendencia,editarPendencia,moverPendencia,excluirPendencia,confirmarSaida}).map(([k,f])=>[k,S(f)]));
+  const seguro=Object.fromEntries(Object.entries({setConfig,criar,editar,excluir,anexar,removerEv,iniciar,useDir,setDir,flush,restaurar,importarTudo,migrarEvidencias,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,importarPendencias,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,salvarRascunho,limparRascunho,copiarDiaAnterior,vincularPendencia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,editarLegenda,fecharAte,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,importarPonto,gravarPonto,criarPendencia,editarPendencia,moverPendencia,excluirPendencia,confirmarSaida,configurarProtecao,removerProtecao,backupSemanal,ativarSync,desativarSync,trocarPrincipal,mesclar,resolverConflito,resolverSobra}).map(([k,f])=>[k,S(f)]));
   // ---- Sugestões: textos já usados, do mais frequente ao menos; locais e pessoas para completar
   async function vocabulario(){
     const m=new Map(),loc=new Map(),pes=new Map(),soma=(x,v)=>{if(v)x.set(v,(x.get(v)||0)+1)};
@@ -1602,8 +1612,280 @@ function makeApp(store,now=()=>Date.now()){
     const s=await lerSituacoes(),l=s.comRegistro.map(s.de);
     return{abertos:l.filter(x=>x.atraso).map(x=>x.dia),naoEnviados:l.filter(x=>x.sit==='fechado'&&x.n&&x.dia<s.hoje).map(x=>x.dia)};
   }
+  // ==== Proteção: PIN de abertura, senha do backup e código de recuperação ====
+  const ITER=600000,rnd=n=>globalThis.crypto.getRandomValues(new Uint8Array(n)),sub=()=>globalThis.crypto.subtle,deB64=t=>Uint8Array.from(atob(t),c=>c.charCodeAt(0)),txt8=t=>new TextEncoder().encode(t);
+  const derivar=async(seg,salt,iter)=>new Uint8Array(await sub().deriveBits({name:'PBKDF2',hash:'SHA-256',salt,iterations:iter},await sub().importKey('raw',txt8(seg),'PBKDF2',false,['deriveBits']),256));
+  const chaveAes=(raw,usos=['encrypt','decrypt'])=>sub().importKey('raw',raw,'AES-GCM',false,usos);
+  const normCod=c=>String(c||'').toUpperCase().replace(/O/g,'0').replace(/[IL]/g,'1').replace(/[^0-9A-Z]/g,'');
+  function novoCodigo(){const A='0123456789ABCDEFGHJKMNPQRSTVWXYZ';return[...rnd(20)].map((b,i)=>(i&&i%4===0?'-':'')+A[b&31]).join('')}
+  const provar=async seg=>{const salt=rnd(16);return{salt:b64(salt),iter:ITER,prova:await sha256(await derivar(seg,salt,ITER))}};
+  const confere=async(seg,p)=>await sha256(await derivar(seg,deB64(p.salt),p.iter))===p.prova;
+  async function embrulhar(dek,seg){const salt=rnd(16),iv=rnd(12);return{salt:b64(salt),iter:ITER,iv:b64(iv),chave:b64(new Uint8Array(await sub().encrypt({name:'AES-GCM',iv},await chaveAes(await derivar(seg,salt,ITER)),dek)))}}
+  const passarPor=async(u,F)=>new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new F('gzip'))).arrayBuffer());
+  const PIN=/^\d{4,8}$/;
+  function conferirSenha(s){s=String(s||'');if(s.length<10)throw new Error('A senha do backup precisa de pelo menos 10 caracteres.');return s}
+  // Uma chave aleatória cifra os arquivos. Ela viaja no próprio arquivo, trancada pela senha e pelo código.
+  // Neste aparelho fica guardada sem poder ser exportada, para o backup automático não pedir a senha.
+  async function configurarProtecao({pin,senha}){
+    if(!PIN.test(pin||''))throw new Error('O PIN precisa ter de 4 a 8 números.');conferirSenha(senha);
+    const codigo=novoCodigo(),dek=rnd(32),chaves={senha:await embrulhar(dek,senha),codigo:await embrulhar(dek,normCod(codigo))};
+    const trava={id:'trava',ativa:true,minutos:5,pin:await provar(pin),codigo:await provar(normCod(codigo)),erros:0,ate:0};
+    await store.put('config',{id:'chave-backup',chaves,chave:await chaveAes(dek)});await store.put('config',trava);
+    await log('protecao.configurar',{});(await todosOsDias()).forEach(d=>st.pend.add(d));await fila();await flush();return codigo;
+  }
+  const travaInfo=async()=>{const t=await store.get('config','trava');return t?{ativa:t.ativa,minutos:t.minutos,espera:Math.max(0,t.ate-now())}:null};
+  // Cinco erros abrem uma espera de 30 segundos, que dobra a cada novo erro.
+  async function tentar(campo,seg){
+    const t=await store.get('config','trava');if(!t)return true;
+    if(t.ate>now())throw new Error('Muitas tentativas. Aguarde '+Math.ceil((t.ate-now())/1000)+' segundos.');
+    const ok=await confere(seg,t[campo]),erros=ok?0:t.erros+1;
+    await store.put('config',{...t,erros,ate:erros>=5?now()+Math.min(3600,30*2**(erros-5))*1000:0});
+    if(!ok&&erros>=5)await log('trava.bloquear',{erros});return ok;
+  }
+  const conferirPin=pin=>tentar('pin',String(pin||''));
+  async function trocarPin(novo,codigo){
+    if(!PIN.test(novo||''))throw new Error('O PIN precisa ter de 4 a 8 números.');
+    if(codigo!==undefined&&!await tentar('codigo',normCod(codigo)))throw new Error('Código de recuperação incorreto.');
+    const t=await store.get('config','trava');await store.put('config',{...t,pin:await provar(novo),erros:0,ate:0});await log('trava.pin',{porCodigo:codigo!==undefined});
+  }
+  async function ajustarTrava(p){const t=await store.get('config','trava');if(!t)throw new Error('Configure a proteção primeiro.');await store.put('config',{...t,ativa:!!p.ativa,minutos:[1,5,15,30].includes(p.minutos)?p.minutos:t.minutos});await log('trava.ajustar',{ativa:!!p.ativa})}
+  async function removerProtecao(){await store.lote([['config',null,'trava'],['config',null,'chave-backup']]);await log('protecao.remover',{});(await todosOsDias()).forEach(d=>st.pend.add(d));await fila();await flush()}
+  const CAB='{"app":"registro-trabalhos","tipo":"cifrado"';
+  const temCifra=async()=>!!await store.get('config','chave-backup'),ehCifrado=t=>typeof t==='string'&&t.startsWith(CAB);
+  async function lacrar(t){
+    const k=await store.get('config','chave-backup');if(!k)return t;
+    const iv=rnd(12),d=await sub().encrypt({name:'AES-GCM',iv},k.chave,await passarPor(txt8(t),CompressionStream));
+    return CAB+',"versao":1,"chaves":'+JSON.stringify(k.chaves)+',"iv":"'+b64(iv)+'","dados":"'+b64(new Uint8Array(d))+'"}';
+  }
+  const abertas=new Map();
+  async function abrirTexto(t,segredo){
+    if(!ehCifrado(t))return t;
+    let o;try{o=JSON.parse(t)}catch(e){throw new Error('Arquivo cifrado incompleto ou danificado.')}
+    const ler=async k=>new TextDecoder().decode(await passarPor(new Uint8Array(await sub().decrypt({name:'AES-GCM',iv:deB64(o.iv)},k,deB64(o.dados))),DecompressionStream)),id=o.chaves.senha.salt;
+    const minha=await store.get('config','chave-backup');
+    if(minha&&minha.chaves.senha.salt===id)return ler(minha.chave);
+    if(abertas.has(id))return ler(abertas.get(id));
+    if(segredo)for(const[w,s]of[[o.chaves.senha,segredo],[o.chaves.codigo,normCod(segredo)]])try{
+      const k=await chaveAes(new Uint8Array(await sub().decrypt({name:'AES-GCM',iv:deB64(w.iv)},await chaveAes(await derivar(s,deB64(w.salt),w.iter)),deB64(w.chave))));
+      const r=await ler(k);abertas.set(id,k);return r;
+    }catch(e){if(e.name!=='OperationError')throw e}
+    const e=new Error(segredo?'Senha ou código incorreto.':'Este backup é protegido por senha.');e.name='PrecisaSenha';throw e;
+  }
+  // ---- Backup automático na pasta: leve a cada fechamento, completo uma vez por semana
+  async function backupNaPasta(completo){
+    if(!dir||!await temCifra())return false;
+    const nome=(completo?'completo-':'dia-')+dayKey(now())+'.rtb';
+    await wf(dir,'backups/'+nome,await lacrar(JSON.stringify(await exportarTudo(completo?80:0))));
+    // Só os arquivos criados aqui são apagados: ficam os 30 últimos leves e os 8 últimos completos.
+    const d=await dir.getDirectoryHandle('backups'),l=[];for await(const[n]of d.entries())if(/^(dia|completo)-\d{4}-\d{2}-\d{2}\.rtb$/.test(n))l.push(n);
+    for(const[p,q]of[['dia-',30],['completo-',8]])for(const n of l.filter(x=>x.startsWith(p)).sort().reverse().slice(q))await d.removeEntry(n);
+    if(completo){await store.put('config',{id:'backup-completo',em:new Date(now()).toISOString()});await marcarBackup()}
+    return nome;
+  }
+  async function backupSemanal(){
+    if(!dir||!await temCifra()||await vazio())return false;
+    const u=await store.get('config','backup-completo');if(u&&now()-Date.parse(u.em)<7*864e5)return false;
+    return backupNaPasta(true);
+  }
+  // Registros com mais de cinco anos: o app só avisa, nunca apaga.
+  async function guarda(){
+    const h=dayKey(now()),lim=(+h.slice(0,4)-5)+h.slice(4),d=[...await todosOsDias()].sort(),v=d.filter(x=>x<lim);
+    return{primeiro:d[0]||null,vencidos:v.length,limite:lim};
+  }
+
+  // ==== Aparelhos: junta registros de mais de um aparelho ====
+  // Um aparelho é o principal e só ele fecha dias, para existir uma única sequência de códigos.
+  const h16=async o=>(await sha256(canon(o))).slice(0,16),aparelho=async()=>(await store.get('config','aparelho'))||null;
+  const CFG_S=['nome','para','cc','categorias','tiposDoc','atalhos','rotinas','modeloEmail','jornadas'],CFG_M=['agenda','justificativas','jornadaDia'];
+  const EXTRA=/^(ausencia|ausencia-anulada|envio|retrato|parcial)-\d{4}-\d{2}-\d{2}$/;
+  async function ativarSync({nome,principal}){
+    nome=String(nome||'').trim().slice(0,40);if(!nome)throw new Error('Dê um nome a este aparelho.');
+    const a=await aparelho();if(a)throw new Error('Este aparelho já está ligado.');
+    // Fora do principal, os números novos saem de uma faixa própria, para nunca repetir os do outro.
+    const r=new DataView(rnd(4).buffer).getUint32(0),n={id:'aparelho',uid:[...rnd(6)].map(x=>x.toString(16).padStart(2,'0')).join(''),nome,principal:!!principal,bloco:principal?0:1000+r%9000};
+    await store.put('config',n);await log('sync.ativar',{aparelho:n.uid,principal:n.principal});return n;
+  }
+  async function desativarSync(){
+    const ops=[['config',null,'aparelho'],['config',null,'sync-conflitos'],['config',null,'sync-resolvidos']];
+    for(const k of await store.keys('config'))if(/^sync-base-/.test(String(k)))ops.push(['config',null,k]);
+    await store.lote(ops);await log('sync.desativar',{});
+  }
+  async function trocarPrincipal(){const a=await aparelho();if(!a)throw new Error('Ligue os aparelhos primeiro.');await store.put('config',{...a,principal:!a.principal,bloco:a.bloco||(a.principal?1000+new DataView(rnd(4).buffer).getUint32(0)%9000:0),alinhado:true});await log('sync.principal',{principal:!a.principal})}
+  // Só os campos que importam: datas internas e marcas deste aparelho não contam como diferença.
+  const vistaPend=p=>({id:p.id,titulo:p.titulo,prazo:p.prazo||null,status:p.status,categoria:p.categoria||null,docRef:p.docRef||null,baixa:p.baixa||null,atividadeId:p.atividadeId||null,excluida:!!p.excluida,alta:!!p.alta,origem:p.origem||null,lista:(p.checklist||[]).map(x=>[x.titulo,!!x.feito])});
+  const vistaEv=e=>({id:e.id,atividade:e.atividade,dia:e.diaRef,legenda:e.legenda||'',hash:e.hash});
+  async function estado(){
+    const cf=await store.all('config'),c=await getConfig(),C=new Map();
+    for(const k of CFG_S)if(c[k]!==undefined)C.set(k,c[k]);
+    for(const k of CFG_M)for(const x in c[k]||{})C.set(k+':'+x,c[k][x]);
+    const m=(l,k='id')=>new Map(l.map(x=>[x[k],x]));
+    return{A:m(await store.all('activities')),V:new Map(cf.filter(x=>/^versoes-/.test(x.id)).map(x=>[x.atividade,x])),E:m(await store.all('evidences')),P:m(await store.all('pendings')),D:m(await store.all('days')),X:m(cf.filter(x=>EXTRA.test(x.id))),S:m(cf.filter(x=>/^sobra-/.test(x.id))),C};
+  }
+  async function hashes(s){
+    const H=new Map();
+    for(const[id,a]of s.A)H.set('a:'+id,await h16({a,v:s.V.get(id)||null}));
+    for(const[id,e]of s.E)H.set('e:'+id,await h16(vistaEv(e)));
+    for(const[id,p]of s.P)H.set('p:'+id,await h16(vistaPend(p)));
+    for(const[id,x]of s.X)H.set('x:'+id,await h16(x));
+    for(const[k,v]of s.C)H.set('c:'+k,await h16(v));
+    return H;
+  }
+  // Pacote deste aparelho: textos e índices. O conteúdo das evidências nunca vai.
+  async function pacote(){
+    const ap=await aparelho();if(!ap)throw new Error('Ligue os aparelhos primeiro.');
+    const s=await estado(),lim=({gravada,...e})=>({...e,ap:e.ap||ap.uid,apNome:e.apNome||ap.nome}),v=[...s.V.values()];
+    const d={principal:ap.principal,atividades:[...s.A.values()],versoes:v,evidencias:[...s.E.values()].map(lim),selos:[...s.D.values()],pendencias:[...s.P.values()].map(({fotos,...p})=>({...p,fotos:[]})),extras:[...s.X.values()],ajustes:[...s.C],sobras:[...s.S.values()].map(x=>({...x,evs:(x.evs||[]).map(lim)})),
+      resolvidos:((await store.get('config','sync-resolvidos'))||{m:{}}).m,resolvidas:((await store.get('config','sync-resolvidas'))||{m:{}}).m};
+    return{app:'registro-trabalhos',tipo:'aparelho',versao:1,aparelho:{uid:ap.uid,nome:ap.nome},geradoEm:new Date(now()).toISOString(),sha:await sha256(canon(d)),dados:d};
+  }
+  async function conferirPacote(p){
+    if(!p||p.app!=='registro-trabalhos'||p.tipo!=='aparelho')throw new Error('O arquivo não é uma cópia de aparelho.');
+    if(p.versao!==1)throw new Error('A cópia veio de uma versão mais nova. Atualize este app.');
+    const d=p.dados;if(!d||await sha256(canon(d))!==p.sha||!p.aparelho||!/^[0-9a-f]{12}$/.test(p.aparelho.uid))throw new Error('Cópia de aparelho danificada.');
+    for(const k of['atividades','versoes','evidencias','selos','pendencias','extras','ajustes','sobras'])if(!Array.isArray(d[k]))throw new Error('Cópia de aparelho incompleta.');
+    if(d.extras.some(x=>!x||!EXTRA.test(x.id))||d.versoes.some(x=>!x||x.id!=='versoes-'+x.atividade||!Array.isArray(x.lista))||d.sobras.some(x=>!x||!/^sobra-A\d{6,}-[0-9a-f]{16}$/.test(x.id)||!x.atividade)||d.ajustes.some(x=>!Array.isArray(x)||!(CFG_S.includes(x[0])||CFG_M.includes(String(x[0]).split(':')[0]))))throw new Error('Cópia de aparelho com dados inválidos.');
+    validarDados({atividades:[...d.atividades,...d.sobras.filter(x=>!d.atividades.some(a=>a.id===x.atividade.id)).map(x=>x.atividade).filter((a,i,l)=>l.findIndex(y=>y.id===a.id)===i)],evidencias:d.evidencias,selos:d.selos,pendencias:d.pendencias,auditoria:[],extras:[...d.extras,...d.versoes]});
+    if(!await cadeiaOk(d.atividades,d.evidencias,d.selos,[...d.extras,...d.versoes]))throw new Error('Os dias fechados do outro aparelho não conferem. Nada foi juntado.');
+    return d;
+  }
+  async function cadeiaOk(atividades,evidencias,selos,extras){
+    if(!selos.length)return true;
+    const m=memStore();await m.lote([...atividades.map(x=>['activities',x]),...evidencias.map(x=>['evidences',x]),...selos.map(x=>['days',x]),...extras.map(x=>['config',x])]);
+    return(await makeApp(m,now).verifyAll()).chain.ok;
+  }
+  async function mesclar(p,op={}){
+    const d=await conferirPacote(p),ap=await aparelho();if(!ap)throw new Error('Ligue os aparelhos primeiro.');
+    const de=p.aparelho;if(de.uid===ap.uid)return{igual:true};
+    if(ap.principal&&d.principal)throw new Error('Há dois aparelhos principais: este e "'+de.nome+'". Só um pode fechar dias. Troque em um deles.');
+    const B=((await store.get('config','sync-base-'+de.uid))||{m:{}}).m,s=await estado(),antes=await estado(),r={novas:0,alteradas:0,apagadas:0,fechados:0,reabertos:0,sobras:0,conflitos:0},mover=[],apagarBytes=[];
+    const T={A:new Map(d.atividades.map(x=>[x.id,x])),V:new Map(d.versoes.map(x=>[x.atividade,x])),E:new Map(d.evidencias.map(x=>[x.id,x])),P:new Map(d.pendencias.map(x=>[x.id,x])),D:new Map(d.selos.map(x=>[x.id,x])),X:new Map(d.extras.map(x=>[x.id,x])),C:new Map(d.ajustes),S:new Map()};
+    const resolvidas=((await store.get('config','sync-resolvidas'))||{m:{}}).m,meusRes=((await store.get('config','sync-resolvidos'))||{m:{}}).m,pular=new Set();
+    // 1. Mesmo número em registros diferentes, de antes de ligar: o aparelho que não é principal renumera o dele.
+    for(const[id,t]of T.A){const l=s.A.get(id);if(!l||l.criadoEm===t.criadoEm)continue;
+      if(ap.principal){pular.add('a:'+id);for(const e of T.E.values())if(e.atividade===id)pular.add('e:'+e.id);continue}
+      const n=await nextId('A');s.A.delete(id);s.A.set(n,{...l,id:n});const v=s.V.get(id);if(v){s.V.delete(id);s.V.set(n,{...v,id:'versoes-'+n,atividade:n})}
+      for(const e of s.E.values())if(e.atividade===id)s.E.set(e.id,{...e,atividade:n});
+      for(const q of s.P.values())if(q.atividadeId===id||q.atividadeOrigem===id)s.P.set(q.id,{...q,...(q.atividadeId===id?{atividadeId:n}:{}),...(q.atividadeOrigem===id?{atividadeOrigem:n}:{})});
+      for(const a of s.A.values())if(a.retificaId===id)s.A.set(a.id,{...a,retificaId:n});
+    }
+    for(const[id,t]of T.E){const l=s.E.get(id);if(!l||l.hash===t.hash&&l.criadoEm===t.criadoEm)continue;
+      if(ap.principal){pular.add('e:'+id);continue}
+      const n=await nextId('V');s.E.delete(id);s.E.set(n,{...l,id:n,gravada:false});mover.push([id,n]);
+    }
+    const H0=await hashes(s);
+    const sobra=async(a,v,evs,tipo)=>{const id='sobra-'+a.id+'-'+await h16(a);if(resolvidas[id]!==undefined||s.S.has(id))return;s.S.set(id,{id,atividade:a,evs,tipo,de:ap.principal?de.nome:ap.nome,em:new Date(now()).toISOString()});r.sobras++};
+    // 2. Dias fechados: quem não é principal acompanha a sequência do principal.
+    if(d.principal){
+      const fora=[...s.D.values()].filter(x=>{const t=T.D.get(x.id);return!t||t.seal!==x.seal});
+      if(fora.length&&!ap.alinhado&&!op.confirmado)return{confirmar:fora.map(x=>x.day).sort()};
+      for(const x of fora){s.D.delete(x.id);s.X.delete('retrato-'+x.day);r.reabertos++}
+      for(const x of[...T.D.values()].sort((a,b)=>a.day<b.day?-1:1)){
+        if(s.D.has(x.id))continue;const k=x.day;
+        for(const a of[...s.A.values()].filter(a=>a.diaRef===k)){
+          const t=T.A.get(a.id),evs=[...s.E.values()].filter(e=>e.atividade===a.id&&!T.E.has(e.id));
+          // O principal já conhecia e tirou: não volta como sobra.
+          if(!t&&B['a:'+a.id]&&H0.get('a:'+a.id)===B['a:'+a.id]){s.A.delete(a.id);s.V.delete(a.id)}
+          else if(!t||t.diaRef!==k){await sobra(a,s.V.get(a.id),evs,'nova');s.A.delete(a.id);s.V.delete(a.id)}
+          else if(H0.get('a:'+a.id)!==await h16({a:t,v:T.V.get(a.id)||null})&&H0.get('a:'+a.id)!==B['a:'+a.id])await sobra(a,null,evs,'edicao');
+          else if(evs.length)await sobra(a,null,evs,'evidencia');
+        }
+        for(const e of[...s.E.values()])if(e.diaRef===k&&!T.E.has(e.id))s.E.delete(e.id);
+        for(const a of T.A.values())if(a.diaRef===k){s.A.set(a.id,a);if(T.V.has(a.id))s.V.set(a.id,T.V.get(a.id));else s.V.delete(a.id)}
+        for(const e of T.E.values())if(e.diaRef===k){const l=s.E.get(e.id);s.E.set(e.id,l?{...e,gravada:l.gravada,...(l.ap?{}:{ap:undefined,apNome:undefined})}:e)}
+        for(const q of['ausencia-','retrato-','parcial-']){if(T.X.has(q+k))s.X.set(q+k,T.X.get(q+k));else s.X.delete(q+k)}
+        s.D.set(x.id,x);r.fechados++;
+      }
+    }
+    const ult=[...s.D.keys()].sort().pop()||'';
+    if(d.principal)for(const a of[...s.A.values()])if(a.diaRef<=ult&&!s.D.has(a.diaRef)&&!T.A.has(a.id)){
+      const evs=[...s.E.values()].filter(e=>e.atividade===a.id);if(!(B['a:'+a.id]&&H0.get('a:'+a.id)===B['a:'+a.id]))await sobra(a,null,evs,'nova');
+      s.A.delete(a.id);s.V.delete(a.id);evs.forEach(e=>s.E.delete(e.id));
+    }
+    // 3. Comparação de três pontas: o daqui, o de lá e o último estado em que os dois concordaram.
+    const HL=await hashes(s),HT=await hashes(T),base={},conf=[];
+    for(const k of new Set([...HT.keys(),...Object.keys(B)])){
+      if(pular.has(k))continue;
+      const t=k[0],id=k.slice(2),L=HL.get(k),R=HT.get(k),b=B[k],M={a:'A',e:'E',p:'P',x:'X',c:'C'}[t];
+      const guardar=()=>{if(R)base[k]=R};
+      const usar=()=>{
+        const v=T[M].get(id);
+        if(t==='a'){s.A.set(id,v);if(T.V.has(id))s.V.set(id,T.V.get(id));else s.V.delete(id)}
+        else if(t==='p'){const l=s.P.get(id)||{};s.P.set(id,{...l,...v,fotos:l.fotos||[]})}
+        else s[M].set(id,v);
+        r[L?'alteradas':'novas']++;guardar();
+      };
+      const diaDe=t==='a'?(T.A.get(id)||s.A.get(id)||{}).diaRef:t==='e'?(T.E.get(id)||s.E.get(id)||{}).diaRef:t==='x'&&/^(ausencia-\d|retrato|parcial)/.test(id)?id.slice(-10):null;
+      if(diaDe&&diaDe<=ult){
+        // Dia fechado não muda. O que chegou depois do fechamento espera uma decisão no principal.
+        if(ap.principal&&t==='a'&&R&&R!==L&&R!==b)await sobra(T.A.get(id),null,[...T.E.values()].filter(e=>e.atividade===id&&!s.E.has(e.id)),L?'edicao':'nova');
+        guardar();continue;
+      }
+      if(L===R){guardar();if(t==='p'){const l=s.P.get(id),q=T.P.get(id);if(l&&l.sujo&&!q.sujo&&q.noTarefas){const n={...l,noTarefas:true};delete n.sujo;delete n.reaberta;delete n.excluir;s.P.set(id,n)}}continue}
+      if(!R){
+        if(L!==undefined&&L===b){
+          if(t==='a'){s.A.delete(id);s.V.delete(id)}else if(t==='e'){s.E.delete(id);apagarBytes.push(id)}else s[M].delete(id);
+          r.apagadas++;
+        }
+        continue;
+      }
+      if(L===undefined){if(b===undefined||R!==b)usar();else guardar();continue}
+      if(R===b){guardar();continue}
+      if(b===L||(d.resolvidos||{})[k]===L){usar();continue}
+      if(meusRes[k]===R){guardar();continue}
+      if(t==='c'||t==='x'){if(d.principal)usar();else guardar();continue}
+      conf.push({k,uid:de.uid,nome:de.nome,tipo:t,meu:t==='a'?s.A.get(id):s[M].get(id),outro:T[M].get(id),outraVersao:t==='a'?T.V.get(id)||null:undefined,hash:R});if(b!==undefined)base[k]=b;
+    }
+    if(r.apagadas>20&&!op.confirmado)throw new Error('O outro aparelho apagou '+r.apagadas+' registros de uma vez. Por segurança, nada foi juntado. Confira se ele foi limpo ou restaurado.');
+    // 4. Sobras: do outro para o principal; do principal volta a decisão.
+    if(ap.principal)for(const x of d.sobras)if(resolvidas[x.id]===undefined&&!s.S.has(x.id)){s.S.set(x.id,x);r.sobras++}
+    if(d.principal)for(const[id,x]of[...s.S])if((d.resolvidas||{})[id]!==undefined){s.S.delete(id);if(d.resolvidas[id]===null)for(const e of x.evs||[])if(!s.E.has(e.id))apagarBytes.push(e.id)}
+    for(const e of[...s.E.values()])if(!s.A.has(e.atividade)){s.E.delete(e.id)}
+    if(!await cadeiaOk([...s.A.values()],[...s.E.values()],[...s.D.values()],[...s.X.values(),...s.V.values()]))throw new Error('A junção deixaria um dia fechado sem conferir. Nada foi alterado.');
+    // 5. Grava só o que mudou, de uma vez.
+    const ops=[],dias=new Set(),dif=(st1,a,b2)=>{for(const[k,v]of b2)if(!a.has(k)||canon(a.get(k))!==canon(v)){ops.push([st1,v]);if(v.diaRef||v.dia||v.day)dias.add(v.diaRef||v.dia||v.day)}for(const[k,v]of a)if(!b2.has(k)){ops.push([st1,null,v.id]);if(v.diaRef||v.dia||v.day)dias.add(v.diaRef||v.dia||v.day)}};
+    dif('activities',antes.A,s.A);dif('evidences',antes.E,s.E);dif('pendings',antes.P,s.P);dif('days',antes.D,s.D);dif('config',antes.X,s.X);dif('config',antes.V,s.V);dif('config',antes.S,s.S);
+    if(canon([...antes.C].sort())!==canon([...s.C].sort())){const c=await getConfig();for(const k of CFG_M)c[k]={};for(const[k,v]of s.C){const[m,...x]=k.split(':');if(CFG_M.includes(m))c[m][x.join(':')]=v;else c[k]=v}ops.push(['config',c])}
+    const velhos=((await store.get('config','sync-conflitos'))||{lista:[]}).lista.filter(x=>x.uid!==de.uid);r.conflitos=conf.length;
+    const mudou=ops.length;
+    for(const[a,b2]of mover)for(const p2 of['','TH-']){const x=await store.get('evidenceBytes',p2+a);if(x)await store.put('evidenceBytes',{...x,id:p2+b2})}
+    ops.push(['config',{id:'sync-conflitos',lista:[...velhos,...conf]}],['config',{id:'sync-base-'+de.uid,nome:de.nome,em:p.geradoEm,visto:p.sha,principal:!!d.principal,m:base}]);
+    if(d.principal&&!ap.alinhado)ops.push(['config',{...ap,alinhado:true}]);
+    await store.lote(ops);
+    for(const[a]of mover){await store.del('evidenceBytes',a);await store.del('evidenceBytes','TH-'+a)}
+    for(const id of apagarBytes){await store.del('evidenceBytes',id);await store.del('evidenceBytes','TH-'+id)}
+    if(mudou){await log('sync.receber',{de:de.uid,...r});for(const k of dias)if(isDia(k))st.pend.add(k);await fila();await flush()}
+    return{...r,mudou:!!mudou};
+  }
+  const conflitos=async()=>((await store.get('config','sync-conflitos'))||{lista:[]}).lista;
+  async function resolverConflito(k,uid,qual){
+    const l=await conflitos(),c=l.find(x=>x.k===k&&x.uid===uid);if(!c)throw new Error('Este conflito já foi resolvido.');
+    const ops=[['config',{id:'sync-conflitos',lista:l.filter(x=>x!==c)}]],id=k.slice(2);let dia=null;
+    if(qual==='outro'){
+      if(c.tipo==='a'){await checkOpen(c.outro.diaRef);dia=c.outro.diaRef;ops.push(['activities',c.outro],c.outraVersao?['config',c.outraVersao]:['config',null,'versoes-'+id])}
+      else if(c.tipo==='e'){const l2=await store.get('evidences',id)||{};ops.push(['evidences',{...c.outro,gravada:l2.gravada}]);dia=c.outro.diaRef}
+      else{const l2=await store.get('pendings',id)||{};ops.push(['pendings',{...l2,...c.outro,fotos:l2.fotos||[]}])}
+    }else{const x=(await store.get('config','sync-resolvidos'))||{id:'sync-resolvidos',m:{}};x.m[k]=c.hash;ops.push(['config',x])}
+    const b=(await store.get('config','sync-base-'+uid))||{id:'sync-base-'+uid,m:{}};b.m[k]=c.hash;ops.push(['config',b]);
+    await store.lote(ops);await log('sync.resolver',{item:k,escolha:qual});if(dia)await mark(dia);
+  }
+  const sobras=async()=>(await store.all('config')).filter(x=>/^sobra-/.test(x.id)).sort((a,b)=>byTime(a.atividade,b.atividade));
+  // Chegou depois do fechamento: entra hoje, com a data original no texto, ou é descartada. Só no principal.
+  async function resolverSobra(id,trazer){
+    const ap=await aparelho(),x=await store.get('config',id);if(!x)throw new Error('Este registro já foi resolvido.');
+    if(!ap||!ap.principal)throw new Error('Decida no aparelho principal.');
+    let novo=null;
+    if(trazer){
+      const a=x.atividade,cfg=await getConfig(),h=horaDe(a),pre=(x.tipo==='edicao'?'Versão do outro aparelho, de ':'Em ')+brDate(a.diaRef).slice(0,5)+(h?' às '+h:'')+': ';
+      const{id:_i,criadoEm,diaRef,horaExec,edicoes,retificaId,motivoRet,rotinaId,...c}=a;
+      const n=await criar({...c,texto:pre+a.texto,diaRef:dayKey(now()),categoria:cfg.categorias.includes(a.categoria)?a.categoria:cfg.categorias.includes('Outros')?'Outros':cfg.categorias[0]});novo=n.id;
+      for(const e of x.evs||[])await store.put('evidences',{...e,atividade:n.id,diaRef:n.diaRef,gravada:false});
+    }
+    const m=(await store.get('config','sync-resolvidas'))||{id:'sync-resolvidas',m:{}};m.m[id]=novo;
+    await store.lote([['config',m],['config',null,id]]);await log('sync.sobra',{item:id,nova:novo});if(novo)await mark(dayKey(now()));return novo;
+  }
+  async function outrosAparelhos(){return(await store.all('config')).filter(x=>/^sync-base-/.test(x.id)).map(x=>({uid:x.id.slice(10),nome:x.nome,em:x.em,visto:x.visto,principal:x.principal}))}
   const versoes=async id=>((await store.get('config','versoes-'+id))||{lista:[]}).lista;
-  return{store,log,audit,criarPendencia,editarPendencia,moverPendencia,excluirPendencia,saidaTarefas,confirmarSaida,paraEnviar,pedidosTarefas,proximaData,resumoDen,eml,importarPonto,gravarPonto,pontoDoDia,pontoInfo,foraDoHorario,durTxt,getConfig,setConfig,AUS,feriado,motivoPublico,planoFechamento,fecharAte,prazoDesfazer,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,versoes,FORMATOS,tipoDe,tamTxt,miniatura,guardarMiniatura,conteudo,editarLegenda,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
+  return{store,log,audit,configurarProtecao,travaInfo,conferirPin,trocarPin,ajustarTrava,removerProtecao,temCifra,ehCifrado,lacrar,abrirTexto,backupNaPasta,backupSemanal,guarda,aparelho,ativarSync,desativarSync,trocarPrincipal,pacote,mesclar,conflitos,resolverConflito,sobras,resolverSobra,outrosAparelhos,criarPendencia,editarPendencia,moverPendencia,excluirPendencia,saidaTarefas,confirmarSaida,paraEnviar,pedidosTarefas,proximaData,resumoDen,eml,importarPonto,gravarPonto,pontoDoDia,pontoInfo,foraDoHorario,durTxt,getConfig,setConfig,AUS,feriado,motivoPublico,planoFechamento,fecharAte,prazoDesfazer,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,versoes,FORMATOS,tipoDe,tamTxt,miniatura,guardarMiniatura,conteudo,editarLegenda,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
     anexar,removerEv,evDe,iniciar,useDir,setDir,flush,status,verificarPasta,restaurar,exportarTudo,importarTudo,vazio,painel,painelHtml,migrarEvidencias,diagnosticarPasta,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,ultimoBackup,buscarTudo,envioDoDia,importarPendencias,pendencias,pendenciasTodas,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,registroDoDia,emailDoDia,dossie,diasAbertos,itensDoDia,ultimoSelado,atividadesDiaAnterior,verificarSelos,buscar,indicadores,exportarCsv,relatorioHtml,auditoria,getRascunho,salvarRascunho,limparRascunho,resumoSelo,copiarDiaAnterior,documentosAbertos,vincularPendencia,...seguro};
 }
 return{sha256,canon,dayKey,weekday,brDate,sealOf,verifyChain,auditEntry,verifyAudit,memStore,idbStore,makeApp,DEF,VERSAO_APP};

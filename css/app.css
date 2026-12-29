@@ -176,3 +176,7 @@ dialog.ver{width:min(1080px,calc(100vw - 24px));max-height:calc(100vh - 24px)}.v
 .quadro{margin-bottom:14px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:start}.col{background:var(--cd2);border:1px solid var(--ln);border-radius:10px;padding:12px;min-height:180px}.col.solta{outline:3px dashed var(--lar);outline-offset:-3px}.pd[draggable=true]{cursor:grab}.col .rot{flex-direction:column;align-items:flex-start}
 .esc-p{margin:0 0 6px 30px}.esc-p summary{cursor:pointer;padding:4px 0;color:var(--ac)}
 @media(max-width:1100px){.filtros{grid-template-columns:1fr 1fr}.vista{grid-column:1/-1}}@media(max-width:760px){.quadro{grid-template-columns:minmax(0,1fr)}.col{min-height:0}}
+
+dialog.trava{width:100vw;height:100vh;max-width:none;max-height:none;margin:0;border:0;padding:20px;background:var(--nav);color:#fff}dialog.trava[open]{display:grid;place-items:center}dialog.trava::backdrop{background:#0c2a52}
+.trava form{width:min(340px,100%);display:grid;gap:8px}.trava h2{color:#fff;margin:0 0 10px}.trava label{color:#fff}.trava .bad{color:#ffb4ab;min-height:1.5em;margin:0}.trava .b.sec{background:transparent;color:#fff;border-color:#5f86b8}
+.par{display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:12px 0;border-top:1px solid var(--ln)}.par>div{min-width:0;overflow-wrap:anywhere}@media(max-width:600px){.par{grid-template-columns:1fr}}
