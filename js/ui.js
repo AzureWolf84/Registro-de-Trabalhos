@@ -455,7 +455,7 @@ V.hoje=async m=>{
   <section class="card"><h3 class="tit">${lst.length?lst.length+(lst.length===1?' atividade':' atividades'):'Nenhuma atividade ainda'}</h3>
   <div class="linha-tempo">${lst.map(a=>`<article class="ev"${sealed?'':` data-at="${a.id}"`}><div class="hora h">${app.horaDe(a)||'—'}</div><div class="no${ST[a.status]||''}"></div><div><div class="txt pre">${esc(a.texto)}</div><div class="meta">${esc(a.categoria)}, ${esc(a.status.toLowerCase())}${app.docsTxt(a).length?`, <b>${esc(app.docsTxt(a).join(', '))}</b>`:''}${a.horaExec&&a.duracao?`, ${esc(app.periodo(a))}`:''}</div>${app.foraDoHorario(a,cfg)?`<div class="meta wa">Fora do horário: ${app.foraDoHorario(a,cfg)}</div>`:''}${app.complemento(a)?`<div class="meta">${esc(app.complemento(a))}</div>`:''}${a.obs?`<div class="obs pre"><b>Observação interna:</b> ${esc(a.obs)}</div>`:''}${a.retroativo?`<div class="wa meta">Registrada depois, em ${esc(dh(a.criadoEm).slice(0,10))}</div>`:a.horaExec&&a.horaExec!==hm(a.criadoEm)?`<div class="meta">Registrada às ${hm(a.criadoEm)}</div>`:''}${retBy[a.id]?'<div class="wa meta">Retificada</div>':''}${a.retificaId?'<div class="meta">Retificação de registro fechado'+(a.motivoRet?': '+esc(a.motivoRet):'')+'</div>':''}${evm[a.id].length?'<div class="evis">'+evm[a.id].map(e=>`<figure class="evi"><button type="button" class="mini-b" data-ve="${e.id}" aria-label="Ver ${esc(e.legenda||e.nome)}"><span data-th="${e.id}"><span class="tipo">${esc(sigla(e.nome))}</span></span></button><figcaption>${esc(e.legenda||e.nome)}${sealed?'':` <a href="#" data-r="${e.id}" aria-label="Remover ${esc(e.legenda||e.nome)}">remover</a>`}</figcaption></figure>`).join('')+'</div>':''}<div class="acoes">${a.edicoes?`<button data-vs="${a.id}">Versões (${a.edicoes})</button>`:''}${sealed?`<button data-e="${a.id}">Retificar</button>`:`<button data-e="${a.id}">Editar</button><button data-a="${a.id}">Anexar</button>${a.rotinaId?'':`<button data-rt="${a.id}">Repetir</button>`}<button data-x="${a.id}">Excluir</button>`}</div></div></article>`).join('')||`<p class="mut">${sealed?'Nada foi registrado neste dia.':'Escreva acima ou use um atalho. Ela aparece aqui e no pátio.'}</p>`}</div>
 </section></div>
-  <aside class="lado"><div class="ind">${ind(lst.length,(lst.length===1?'atividade ':'atividades ')+(dia===hoje?'hoje':'no dia'),'painel')}${ind(venc.length,venc.length===1?'pendência vencida':'pendências vencidas','pend',true)}${ind(docsAb.length,docsAb.length===1?'documento em aberto':'documentos em aberto','docs')}${ind(nAtr,nAtr===1?'dia sem fechar ou enviar':'dias sem fechar ou enviar','cal',true)}</div>
+  <aside class="lado"><div class="ind">${ind(lst.length,(lst.length===1?'atividade ':'atividades ')+(dia===hoje?'hoje':'no dia'),'rel')}${ind(venc.length,venc.length===1?'pendência vencida':'pendências vencidas','pend',true)}${ind(docsAb.length,docsAb.length===1?'documento em aberto':'documentos em aberto','docs')}${ind(nAtr,nAtr===1?'dia sem fechar ou enviar':'dias sem fechar ou enviar','cal',true)}</div>
   <section class="card"><h3 class="tit">Documentos em aberto</h3>${docsAb.slice(0,6).map(x=>`<div class="doc-l"><b>${esc(x.doc)}</b>${x.ultimaData?` <span class="mut">desde ${RT.brDate(x.ultimaData).slice(0,5)}</span>`:''}<div class="mut">${x.ultimoTexto?esc(x.ultimoTexto.slice(0,110)):x.pendencias+' pendência(s)'}</div></div>`).join('')||'<p class="mut">Nenhum RO, DC ou requisição em acompanhamento.</p>'}</section>
   <section class="card"><h3 class="tit">Próximas pendências</h3>${pend.slice(0,5).map(p=>`<div class="doc-l">${esc(p.titulo)}<div class="${p.prazo&&p.prazo<hoje?'bad':'mut'}">${p.prazo?(p.prazo<hoje?'Venceu em ':'Prazo ')+RT.brDate(p.prazo).slice(0,5):'Sem prazo'}</div></div>`).join('')||'<p class="mut">Nada em aberto.</p>'}</section>
   <section class="card"><label for="dd" class="tit">Ir para outra data</label><input type="date" id="dd" value="${dia}" max="${hoje}"></section></aside></div>
@@ -737,8 +737,8 @@ V.hist=async m=>{
   <p id="fn" class="mut"></p><div class="card"><table id="fr"></table></div>
   <h2 style="font-size:16px">Log de auditoria</h2><div class="card"><div class="row"><label>Tipo <select id="lt"><option value="">Todos</option>${tipos.map(t=>`<option>${esc(t)}</option>`).join('')}</select></label><button id="lb">Consultar</button></div><table id="lg"></table></div>`;
   const f=()=>({de:$('#fde').value,ate:$('#fate').value,categoria:$('#fcat').value,documento:$('#fdoc').value.trim(),texto:$('#ftx').value.trim(),retroativos:$('#fret').checked});
-  const linha=a=>`<tr><td class="h">${RT.brDate(a.diaRef)}<br>${esc(app.horaDe(a)||hm(a.criadoEm))}</td><td>${esc(a.categoria)}<br><span class="mut">${esc(a.status)}</span></td><td><span class="pre">${esc(a.texto)}</span>${app.docsTxt(a).length?`<br><b>${esc(app.docsTxt(a).join(', '))}</b>`:''}${app.complemento(a)?`<br><span class="mut">${esc(app.complemento(a))}</span>`:''}</td><td>${a.selado?'<span class="ok">fechado</span>':'<span class="wa">aberto</span>'}${a.evidencias?' · '+a.evidencias+' evid.':''}${a.retroativo?' · retroativo':''}${a.retificaId?' · retificação':''}</td></tr>`;
-  const run=async()=>{const r=await app.buscar(f());$('#fn').textContent=r.length+' atividade(s) encontrada(s)'+(r.length>500?'; mostrando 500 (exporte o CSV para o restante)':'')+'.';$('#fr').innerHTML=r.slice(0,500).map(linha).join('')||'<tr><td class="mut">Nada encontrado.</td></tr>'};
+  const linha=a=>`<tr><td class="h">${RT.brDate(a.diaRef)}<br>${esc(app.horaDe(a)||hm(a.criadoEm))}</td><td>${esc(a.categoria)}<br><span class="mut">${esc(a.status)}</span></td><td><span class="pre">${esc(a.texto)}</span>${app.docsTxt(a).length?`<br><b>${esc(app.docsTxt(a).join(', '))}</b>`:''}${app.complemento(a)?`<br><span class="mut">${esc(app.complemento(a))}</span>`:''}</td><td>${a.selado?'<span class="ok">fechado</span>':'<span class="wa">aberto</span>'}${a.evidencias?' · '+a.evidencias+' evid.':''}${a.retroativo?' · retroativo':''}${a.retificaId?' · retificação':''}<br><button data-dq="${esc(a.id)}" aria-pressed="${!!dq[a.id]}">${dq[a.id]?'Retirar do relatório':'Destacar no relatório'}</button></td></tr>`;
+  let dq={};const run=async()=>{dq=await app.destaques();const r=await app.buscar(f());$('#fn').textContent=r.length+' atividade(s) encontrada(s)'+(r.length>500?'; mostrando 500 (exporte o CSV para o restante)':'')+'.';$('#fr').innerHTML=r.slice(0,500).map(linha).join('')||'<tr><td class="mut">Nada encontrado.</td></tr>';$('#fr').querySelectorAll('[data-dq]').forEach(b=>acao(b,async()=>{const s=!dq[b.dataset.dq];await app.destacar(b.dataset.dq,s);dq=await app.destaques();b.setAttribute('aria-pressed',s);b.textContent=s?'Retirar do relatório':'Destacar no relatório'}))};
   acao($('#fb'),run);
   acao($('#fcsv'),async()=>{await baixarArquivo('registro-trabalhos-busca-'+RT.dayKey(Date.now())+'.csv',await app.exportarCsv(f()),'text/csv;charset=utf-8');$('#fn').textContent='CSV gerado com o filtro atual.'});
   $('#lb').onclick=async()=>{const r=await app.auditoria($('#lt').value||null);$('#lg').innerHTML=r.map(e=>`<tr><td>${e.n}</td><td class="h">${esc(dh(e.at))}</td><td>${esc(e.type)}</td><td class="h">${e.hash.slice(0,12)}</td></tr>`).join('')||'<tr><td class="mut">Sem eventos.</td></tr>'};
@@ -766,21 +766,6 @@ V.cal=async m=>{
   ligarDias(m,'hoje');
   m.querySelectorAll('[data-ab]').forEach(x=>x.onclick=()=>{dia=x.dataset.ab;largarEdicao();go(atr.abertos.includes(dia)?'hoje':'email')});
 };
-V.painel=async m=>{
-  const mes=m.dataset.mes||RT.dayKey(Date.now()).slice(0,7);
-  const p=await app.painel(mes),cats=Object.entries(p.categorias).sort((a,b)=>b[1]-a[1]);
-  const kpi=(v,l)=>`<div class="kpi"><b>${v}</b><span>${l}</span></div>`,D=p.defasagem,q=p.qualidade;
-  m.innerHTML=`<h2>Painel do mês</h2>
-  <div class="row"><label>Mês <input type="month" id="pm" value="${mes}" style="width:auto"></label><button id="pp">Gerar relatório (PDF)</button></div>
-  <p class="mut">Só números e categorias. O texto das atividades não aparece aqui nem no relatório.</p>
-  <div class="kpis">${kpi(p.atividades,'atividades')}${kpi(p.pctConcluidas+'%','concluídas')}${kpi(p.selados+' de '+p.diasComRegistro,'dias fechados')}${kpi(p.pendencias.abertas,'pendências em aberto'+(p.pendencias.vencidas?', '+p.pendencias.vencidas+' vencida(s)':''))}${kpi(p.documentosEmAcompanhamento,'documentos em aberto')}${kpi(q.evidencias,'evidências anexadas')}</div>
-  <div class="duas"><section class="card"><h3 class="tit">Atividades por categoria</h3>${barras(cats,p.atividades)}</section>
-  <div><section class="card"><h3 class="tit">Situação das atividades</h3>${barras([['Concluída',p.status['Concluída']||0],['Em andamento',p.status['Em andamento']||0],['Aguardando',p.status['Aguardando']||0]],p.atividades)}</section>
-  <section class="card"><h3 class="tit">Envio do e-mail após o dia</h3>${barras([['No mesmo dia',D.D0],['1 dia depois',D.D1],['2 dias ou mais',D['D2+']],['Não enviado',D.naoEnviado]],0)}</section></div></div>
-  <section class="card"><h3 class="tit">Qualidade do registro</h3><div class="kpis">${kpi(q.retificacoes,'retificações')}${kpi(q.retroativos,'registros retroativos')}${kpi(q.diasSemEvidencia,'dias sem evidência')}</div></section>`;
-  $('#pm').onchange=e=>{m.dataset.mes=e.target.value||RT.dayKey(Date.now()).slice(0,7);re('painel')};
-  acao($('#pp'),()=>imprimir('painel-'+mes,()=>app.painelHtml(mes)));
-};
 V.busca=async m=>{
   const t=termoBusca||'',r=await app.buscarTudo(t);
   m.innerHTML=`<h2>Busca</h2><div class="card"><label for="bq">Termo</label><div class="row"><input id="bq" value="${esc(t)}" style="width:auto;flex:1"><button id="bqb">Buscar</button></div></div>
@@ -805,6 +790,7 @@ V.guia=async m=>{
     <li><b>Aparelhos:</b> um é o principal e fecha os dias; os outros registram. Nada é trocado até você ligar.</li>
     <li><b>Ausências:</b> em Calendário, marque férias e folgas por período, inclusive futuras. Para saídas no meio do dia, use Mais, em Hoje.</li>
     <li><b>Enviar:</b> em E-mail, copie o corpo, cole no Outlook e marque como enviado.</li>
+    <li><b>Relatórios:</b> escolha o período, marque as entregas relevantes e gere PDF, Excel, slides ou CSV. Em E-mails antigos ficam os envios de antes do app, só para consulta.</li>
   </ol></section>
   <section class="card"><h3 class="tit">O que o fechamento garante</h3>
   <p>Ao fechar, o app calcula um código a partir de tudo o que está no dia: textos, evidências, ausência e o e-mail. Cada dia também depende do anterior. Se algo for alterado depois, o código deixa de bater e a tela Conferência mostra o dia e o motivo.</p>
@@ -822,19 +808,72 @@ V.selos=async m=>{
   <section class="card"><h3 class="tit ${ruins.length?'bad':'ok'}">${!lista.length?'Nenhum dia fechado ainda':ruins.length?ruins.length+' dia(s) mudaram depois do fechamento':'Tudo confere: '+lista.length+' dia(s) sem alteração'}</h3><p class="mut">O app refez agora a conta de cada dia, incluindo o conteúdo das evidências, e comparou com a do fechamento.</p></section>
   ${lista.length?`<div class="card"><table><tr><th>Dia</th><th>Resultado</th><th>O que aconteceu</th></tr>${lista.map(x=>`<tr><td class="h">${RT.brDate(x.dia)}</td><td><span class="badge ${x.confiavel?'ok':'bad'}" style="margin:0">${x.confiavel?'Confere':'Mudou'}</span></td><td>${esc(x.motivos.join('; ')||'Sem alteração')}<details><summary class="leve">Código</summary><code class="h" style="overflow-wrap:anywhere">${esc(x.selo)}</code></details></td></tr>`).join('')}</table></div>`:''}`;
 };
+let relOp={tipo:'mes',ref:RT.dayKey(Date.now()),ate:null,pessoal:false,lista:null};
+const TIPOREL=[['semana','Semana'],['mes','Mês'],['semestre','Semestre'],['ano','Ano'],['livre','Período']];
 V.rel=async m=>{
-  const mes=m.dataset.mes||RT.dayKey(Date.now()).slice(0,7);
-  const ind=await app.indicadores(mes),cat=Object.entries(ind.porCategoria).sort((a,b)=>b[1]-a[1]);
-  const kp=[['Dias com registro',ind.diasComRegistro],['Fechados',ind.selados],['Abertos',ind.abertos],['Atividades',ind.atividades],['Retroativos',ind.retroativos],['Retificações',ind.retificacoes],['Evidências',ind.evidencias],['Média evid./dia',ind.mediaEvidenciasPorDia]];
-  m.innerHTML=`<h2>Relatórios e indicadores</h2>
-  <div class="row"><label>Mês <input type="month" id="rm" value="${mes}" style="width:auto"></label></div>
-  <div class="card"><div class="row">${kp.map(([k,v])=>`<div style="min-width:120px"><div class="mut">${k}</div><div style="font-size:20px;font-weight:600">${v}</div></div>`).join('')}</div></div>
-  <div class="card"><b>Defasagem entre registro e envio</b><table><tr><th>Mesmo dia</th><th>D+1</th><th>D+2 ou mais</th><th>Não enviado</th><th>Antes do dia</th></tr><tr><td>${ind.defasagem.D0}</td><td>${ind.defasagem.D1}</td><td>${ind.defasagem['D2+']}</td><td>${ind.defasagem.naoEnviado}</td><td>${ind.defasagem.antesDoDia}</td></tr></table><p class="mut">Só dias fechados entram aqui. "Antes do dia" é anomalia e deve ser zero.</p></div>
-  <div class="card"><b>Atividades por categoria</b><table>${cat.map(([k,v])=>`<tr><td>${esc(k)}</td><td>${v}</td></tr>`).join('')||'<tr><td class="mut">Sem atividades no mês.</td></tr>'}</table></div>
-  <div class="row"><button id="rc">Exportar CSV do mês</button><button id="rp">Gerar relatório (PDF)</button></div><p id="rn" class="mut"></p>`;
-  $('#rm').onchange=e=>{m.dataset.mes=e.target.value||RT.dayKey(Date.now()).slice(0,7);re('rel')};
-  acao($('#rc'),async()=>baixarArquivo('registro-trabalhos-'+mes+'.csv',await app.exportarCsv({de:mes+'-01',ate:mes+'-31'}),'text/csv;charset=utf-8'));
-  acao($('#rp'),()=>imprimir('relatorio-'+mes,()=>app.relatorioHtml(mes)));
+  const o=relOp,hoje=RT.dayKey(Date.now()),p=app.periodoDe(o.tipo,o.ref,o.ate||o.ref),r=await app.relatorio(p.de,p.ate,p.titulo,o.pessoal),lista=o.lista===null?o.tipo==='semana'||o.tipo==='mes':o.lista;
+  const kpi=(v,l)=>`<div class="kpi"><b>${esc(v)}</b><span>${esc(l)}</span></div>`,E=r.envio,D=r.dias,P=r.pendencias,mx=Math.max(1,...r.evolucao.map(x=>x.n)),aus=Object.entries(D.ausencias);
+  const ent=(a,tira)=>`<div class="rot"><span><b>${esc(a.texto.length>220?a.texto.slice(0,219)+'…':a.texto)}</b><br><span class="mut">${RT.brDate(a.dia)}, ${esc(a.categoria)}${a.docs?', '+esc(a.docs):''}</span></span><span class="acoes"><button data-des="${esc(a.id)}" data-sim="${tira?'':1}">${tira?'Retirar':'Incluir'}</button></span></div>`;
+  m.innerHTML=`<h2>Relatório</h2>
+  <div class="tipos" role="group" aria-label="Tipo de período">${TIPOREL.map(([i,n])=>`<button type="button" class="b sec" data-tp="${i}" aria-pressed="${i===o.tipo}">${n}</button>`).join('')}</div>
+  ${o.tipo==='livre'?`<div class="row"><label>De <input type="date" id="rde" value="${p.de}" style="width:auto"></label><label>Até <input type="date" id="rate" value="${p.ate}" style="width:auto"></label></div>`
+  :`<div class="nav-mes"><button class="redondo" id="rAnt" aria-label="Período anterior">${ic('esq')}</button><h2 id="rTit">${esc(p.titulo)}</h2><button class="redondo" id="rProx" aria-label="Próximo período">${ic('dir')}</button>${hoje<p.de||hoje>p.ate?'<button class="b sec" id="rHoje">Período atual</button>':''}</div>`}
+  <section class="card saidas"><h3 class="tit">Gerar arquivo</h3><div class="row"><button id="rpdf" class="pri">PDF</button><button id="rxls">Excel</button><button id="rppt">Slides</button><button id="rcsv">CSV</button></div>
+  <label class="op"><input type="checkbox" id="rlis"${lista?' checked':''}> Incluir no PDF a lista de atividades</label>
+  <label class="op"><input type="checkbox" id="rpes"${o.pessoal?' checked':''}> Relatório pessoal: batidas, motivo real das ausências e atividades fora do horário</label>
+  <p class="mut">${o.pessoal?'<b>Este relatório é só seu.</b> Não envie ao setor.':'A observação interna e as batidas não entram.'}</p><p id="rn" class="mut" role="status"></p></section>
+  <div class="kpis">${app.numerosDe(r).map(([v,t])=>kpi(v,t)).join('')}</div>
+  <p class="mut">Período anterior, de ${r.anteriorTxt}: ${r.anterior} atividade(s). ${r.comTempo?'Tempo informado em '+r.comTempo+' de '+r.total+' atividades.':'Nenhuma atividade do período tem duração informada.'}</p>
+  <section class="card"><h3 class="tit">Entregas relevantes</h3>${r.destaques.map(a=>ent(a,true)).join('')||'<p class="mut">Escolha o que merece destaque no relatório. A marca não altera dias fechados.</p>'}${r.sugestoes.length?`<details class="sug"${r.destaques.length?'':' open'}><summary>Sugestões (${r.sugestoes.length}): prioridade alta, documento ou mais de uma evidência</summary>${r.sugestoes.map(a=>ent(a,false)).join('')}</details>`:''}<p class="mut">Qualquer outra atividade pode ser incluída em Histórico.</p></section>
+  <section class="card"><h3 class="tit">Atividades ${r.granTxt}</h3>${r.evolucao.length?`<div class="colunas" role="img" aria-label="${esc(r.evolucao.map(x=>x.rotulo+': '+x.n).join('; '))}">${r.evolucao.map(x=>`<div title="${esc(x.rotulo)}: ${x.n} atividade(s), ${x.concluidas} concluída(s)${x.min?', '+app.horasTxt(x.min)+' informadas':''}"><b>${x.n}</b><i style="height:${Math.round(x.n/mx*130)}px"></i><span>${esc(x.rotulo)}</span></div>`).join('')}</div>`:'<p class="mut">O período ainda não começou.</p>'}${r.antigos.itens?`<p class="mut">E-mails antigos no período: ${r.antigos.itens} item(ns) em ${r.antigos.dias} dia(s), contados à parte.</p>`:''}</section>
+  <div class="duas"><section class="card"><h3 class="tit">Categorias</h3>${r.categorias.length?`<table><tr><th>Categoria</th><th>Atividades</th><th>Tempo</th></tr>${r.categorias.map(c=>`<tr><td>${esc(c.categoria)}<div class="trilho"><div style="width:${Math.round(c.n/r.categorias[0].n*100)}%"></div></div></td><td class="h">${c.n}</td><td class="h">${c.min?app.horasTxt(c.min):'<span class="mut">sem dado</span>'}</td></tr>`).join('')}</table>`:'<p class="mut">Sem atividades no período.</p>'}</section>
+  <div><section class="card"><h3 class="tit">Pendências resolvidas</h3>${barras([['No prazo',P.noPrazo],['Depois do prazo',P.atrasadas],['Sem prazo',P.semPrazo]],P.resolvidas)}<p class="mut">${P.media!==null?'Tempo médio até resolver: '+String(P.media).replace('.',',')+' dia(s). ':''}Hoje: ${P.abertas} em aberto${P.vencidas?', '+P.vencidas+' vencida(s)':''}.</p></section>
+  <section class="card"><h3 class="tit">Envio do e-mail após o dia</h3>${barras([['No mesmo dia',E.mesmo],['1 dia depois',E.um],['2 dias ou mais',E.mais],['Não enviado',E.nao]],0)}</section></div></div>
+  <section class="card"><h3 class="tit">Dias e qualidade do registro</h3><div class="kpis">${kpi(D.semRegistro,'dias de trabalho sem registro')}${kpi(D.semEvidencia,'dias sem evidência')}${kpi(r.retroativos,'registradas depois do dia')}${kpi(r.retificacoes,'retificações')}</div>${aus.length?`<p>Ausências: ${esc(aus.map(([x,n])=>x+' ('+n+')').join(', '))}.</p>`:''}</section>
+  ${o.pessoal?`<section class="card"><h3 class="tit">Ponto e horário</h3><p>${r.ponto?r.ponto.dias+' dia(s) com batidas, '+app.horasTxt(r.ponto.min)+' trabalhadas'+(r.ponto.incompletos?'. '+r.ponto.incompletos+' dia(s) com batidas incompletas ficaram fora da soma':'')+'.':'Sem batidas do período neste aparelho.'}</p><p>${r.fora.length} atividade(s) fora do horário.</p></section>`:''}`;
+  const nome=(o.pessoal?'relatorio-pessoal-':'relatorio-')+p.de+'-a-'+p.ate,diz=t=>{const x=$('#rn');if(x)x.textContent=t};
+  m.querySelectorAll('[data-tp]').forEach(b=>b.onclick=async()=>{if(b.dataset.tp==='livre'){o.ref=p.de;o.ate=p.ate}else if(o.tipo==='livre'||o.ref<p.de||o.ref>p.ate)o.ref=hoje>=p.de&&hoje<=p.ate?hoje:p.de;o.tipo=b.dataset.tp;o.lista=null;await re('rel');const f=$('[data-tp="'+o.tipo+'"]');if(f)f.focus({preventScroll:true})});
+  if($('#rAnt')){$('#rAnt').onclick=()=>{o.ref=app.vizinho(o.tipo,o.ref,-1);re('rel')};$('#rProx').onclick=()=>{o.ref=app.vizinho(o.tipo,o.ref,1);re('rel')}}
+  if($('#rHoje'))$('#rHoje').onclick=()=>{o.ref=hoje;re('rel')};
+  if($('#rde')){const muda=()=>{const a=$('#rde').value,b=$('#rate').value;if(!a||!b)return;try{app.periodoDe('livre',a,b)}catch(e){diz(e.message);return}o.ref=a;o.ate=b;re('rel')};$('#rde').onchange=muda;$('#rate').onchange=muda}
+  $('#rlis').onchange=e=>{o.lista=e.target.checked};$('#rpes').onchange=e=>{o.pessoal=e.target.checked;re('rel')};
+  m.querySelectorAll('[data-des]').forEach(b=>acao(b,async()=>{await app.destacar(b.dataset.des,!!b.dataset.sim);await re('rel')}));
+  acao($('#rpdf'),()=>imprimir(nome,()=>app.relatorioPdf(r,{lista:$('#rlis').checked})));
+  acao($('#rxls'),async()=>{await baixarArquivo(nome+'.xlsx',await app.relatorioXlsx(r),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');diz('Planilha gerada, com gráficos.')});
+  acao($('#rppt'),async()=>{await baixarArquivo(nome+'.pptx',await app.relatorioPptx(r),'application/vnd.openxmlformats-officedocument.presentationml.presentation');diz('Apresentação gerada.')});
+  acao($('#rcsv'),async()=>{await baixarArquivo(nome+'.csv',await app.exportarCsv({de:p.de,ate:p.ate},true),'text/csv;charset=utf-8');diz('CSV gerado, sem a observação interna.')});
+};
+let buscaAnt='';
+V.antigos=async m=>{
+  const l=await app.antigos(),itens=l.reduce((t,x)=>t+x.itens.length,0);
+  m.innerHTML=`<h2>E-mails antigos</h2>
+  <section class="card"><h3 class="tit">${l.length?l.length+' dia(s) importado(s), '+itens+' atividade(s)':'Importar e-mails enviados antes do app'}</h3>
+  <p>${l.length?'De '+RT.brDate(l[l.length-1].dia)+' a '+RT.brDate(l[0].dia)+'. ':''}Aceita e-mails salvos do Outlook (.msg ou .eml) e texto (.txt). Um arquivo com a conversa inteira também serve: o app separa cada dia.</p>
+  <p class="mut">Fica como histórico de consulta: não tem fechamento e não se mistura aos registros. No relatório, é contado à parte. Nesta versão, não passa para outros aparelhos na sincronização.</p>
+  <div class="row"><button id="anIm">Escolher arquivos</button>${l.length?'<button id="anAp" class="sec">Apagar histórico importado</button>':''}</div><input type="file" id="anF" multiple accept=".msg,.eml,.txt" hidden><p id="anN" class="mut" role="status"></p></section><div id="anP"></div>
+  ${l.length?`<label for="anB">Buscar nos e-mails antigos</label><input id="anB" type="search" value="${esc(buscaAnt)}" placeholder="Texto, documento ou data"><p id="anQ" class="mut" role="status"></p><div id="anL"></div>`:''}`;
+  const item=i=>'<li><span class="pre">'+esc(i.texto)+'</span>'+(i.sub.length?'<ul>'+i.sub.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul>':'')+'</li>';
+  const sa=s=>String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+  const mostrar=()=>{
+    const q=sa(buscaAnt.trim()),f=q?l.filter(x=>sa([RT.brDate(x.dia),x.assunto,...x.docs,...[...x.itens,...x.tarefas].flatMap(i=>[i.texto,...i.sub])].join(' ')).includes(q)):l;
+    $('#anQ').textContent=f.length+' dia(s)'+(f.length>60?'; mostrando os 60 mais recentes. Use a busca para achar os demais.':'.');
+    $('#anL').innerHTML=f.slice(0,60).map(x=>`<details class="card antigo"${q&&f.length<6?' open':''}><summary><b>${RT.brDate(x.dia)}</b>, ${esc(RT.weekday(x.dia).toLowerCase())} <span class="mut">${x.itens.length} atividade(s)${x.docs.length?', '+esc(x.docs.slice(0,4).join(', ')):''}</span>${x.conferir?' <span class="wa">Dia da semana do assunto não bate com a data</span>':''}</summary><p class="mut">${esc(x.assunto)}${x.enviadoEm?'. Enviado em '+esc(dh(x.enviadoEm)):''}</p><ul>${x.itens.map(item).join('')}</ul>${x.tarefas.length?'<b>Tarefas a realizar</b><ul>'+x.tarefas.map(item).join('')+'</ul>':''}</details>`).join('')};
+  if($('#anB')){mostrar();$('#anB').oninput=e=>{buscaAnt=e.target.value;mostrar()}}
+  $('#anIm').onclick=()=>$('#anF').click();
+  $('#anF').onchange=async e=>{
+    const fs=[...e.target.files];e.target.value='';if(!fs.length)return;$('#anN').textContent='Lendo '+fs.length+' arquivo(s)…';
+    try{
+      const a=[];for(const f of fs)a.push({nome:f.name,bytes:new Uint8Array(await f.arrayBuffer())});
+      const r=await app.lerEmailsAntigos(a),d=r.dias,conf=d.filter(x=>x.conferir),rep=d.filter(x=>x.repetido);$('#anN').textContent='';
+      $('#anP').innerHTML=`<section class="card"><h3 class="tit">${d.length?'Conferir antes de importar':'Nada para importar'}</h3>${d.length?`<p>${d.length} dia(s), de ${RT.brDate(d[0].dia)} a ${RT.brDate(d[d.length-1].dia)}, com ${d.reduce((t,x)=>t+x.itens.length,0)} atividade(s).</p>`:''}
+      ${rep.length?`<p>${rep.length} dia(s) apareceram mais de uma vez. Fica o envio mais recente.</p>`:''}${conf.length?`<p class="wa">Data a conferir, porque o dia da semana escrito no assunto é outro: ${conf.slice(0,12).map(x=>RT.brDate(x.dia)).join(', ')}${conf.length>12?' e mais '+(conf.length-12):''}.</p>`:''}
+      ${r.ignorados.length?`<details><summary>${r.ignorados.length} arquivo(s) sem aproveitamento</summary><ul>${r.ignorados.slice(0,50).map(x=>'<li>'+esc(x)+'</li>').join('')}</ul></details>`:''}
+      ${d.length?`<details><summary>Ver os dias</summary><table>${d.map(x=>`<tr><td class="h">${RT.brDate(x.dia)}</td><td>${esc(x.itens[0].texto.slice(0,90))}</td><td class="h">${x.itens.length}</td></tr>`).join('')}</table></details><div class="row"><button id="anOk">Importar ${d.length} dia(s)</button><button id="anNo" class="sec">Cancelar</button></div>`:''}</section>`;
+      if(!d.length)return;$('#anNo').onclick=()=>{$('#anP').innerHTML=''};
+      acao($('#anOk'),async()=>{const c=await app.importarAntigos(d);await re('antigos');avisar(c.novos+' dia(s) importado(s)'+(c.trocados?', '+c.trocados+' atualizado(s)':'')+(c.iguais?', '+c.iguais+' já estavam aqui':'')+'.')});
+    }catch(x){$('#anN').textContent='Não foi possível ler: '+x.message}
+  };
+  acao($('#anAp'),async()=>{if(!await perguntar({titulo:'Apagar o histórico importado?',texto:l.length+' dia(s) de e-mails antigos saem deste aparelho. Seus registros não mudam. Para ter de volta, importe os arquivos de novo.',ok:'Apagar',perigo:true}))return;await app.apagarAntigos();buscaAnt='';await re('antigos')});
 };
 
 V.int=async m=>{
@@ -1029,7 +1068,7 @@ const NAV=[
   {id:'cal',nome:'Calendário',abas:[['cal','Calendário']]},
   {id:'pend',nome:'Pendências',abas:[['pend','Pendências'],['docs','Documentos']]},
   {id:'email',nome:'E-mail',abas:[['email','E-mail e dossiê']]},
-  {id:'rel',nome:'Relatórios',abas:[['painel','Painel'],['rel','Relatório mensal'],['hist','Histórico']]},
+  {id:'rel',nome:'Relatórios',abas:[['rel','Relatório'],['hist','Histórico'],['antigos','E-mails antigos']]},
   {id:'ajustes',nome:'Ajustes',abas:[['cfg','Configurações'],['int','Backup'],['prot','Proteção'],['apar','Aparelhos'],['selos','Conferência'],['guia','Guia']]}];
 function marcarNav(id){
   const g=NAV.find(x=>x.abas.some(a=>a[0]===id));

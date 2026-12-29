@@ -119,7 +119,144 @@ function criarTrava(nome){
   };
 }
 
-const VERSAO_APP='1.13.0';
+// ==== Arquivos de escritório sem biblioteca: ZIP, planilha com gráficos nativos e apresentação ====
+const xmlE=v=>String(v==null?'':v).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g,'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const TCRC=(()=>{const t=new Uint32Array(256);for(let i=0;i<256;i++){let c=i;for(let k=0;k<8;k++)c=c&1?0xedb88320^(c>>>1):c>>>1;t[i]=c>>>0}return t})();
+async function zipar(arqs){
+  const enc=new TextEncoder(),loc=[],cen=[];let off=0;
+  for(const[nome,txt]of arqs){
+    const n=enc.encode(nome),u=typeof txt==='string'?enc.encode(txt):txt;let c=0xffffffff;for(const b of u)c=TCRC[(c^b)&255]^(c>>>8);c=(c^0xffffffff)>>>0;
+    const z=new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+    const cab=central=>{const b=new DataView(new ArrayBuffer(central?46:30));let p=0;const w2=v=>{b.setUint16(p,v,true);p+=2},w4=v=>{b.setUint32(p,v,true);p+=4};w4(central?0x02014b50:0x04034b50);if(central)w2(20);w2(20);w2(0x0800);w2(8);w2(0);w2(0x21);w4(c);w4(z.length);w4(u.length);w2(n.length);w2(0);if(central){w2(0);w2(0);w2(0);w4(0);w4(off)}return new Uint8Array(b.buffer)};
+    loc.push(cab(false),n,z);cen.push(cab(true),n);off+=30+n.length+z.length;
+  }
+  const tc=cen.reduce((s,x)=>s+x.length,0),f=new DataView(new ArrayBuffer(22));f.setUint32(0,0x06054b50,true);f.setUint16(8,arqs.length,true);f.setUint16(10,arqs.length,true);f.setUint32(12,tc,true);f.setUint32(16,off,true);
+  const out=new Uint8Array(off+tc+22);let p=0;for(const x of[...loc,...cen,new Uint8Array(f.buffer)]){out.set(x,p);p+=x.length}return out;
+}
+const XML='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n',NR='http://schemas.openxmlformats.org/officeDocument/2006/relationships',PR='http://schemas.openxmlformats.org/package/2006/relationships';
+const rels=l=>XML+'<Relationships xmlns="'+PR+'">'+l.map(([id,t,alvo])=>'<Relationship Id="'+id+'" Type="'+NR+'/'+t+'" Target="'+alvo+'"/>').join('')+'</Relationships>';
+const letra=n=>{let s='';for(n++;n;n=Math.floor((n-1)/26))s=String.fromCharCode(65+(n-1)%26)+s;return s};
+// Estilos: 0 texto, 1 título, 2 cabeçalho, 3 texto com quebra, 4 porcentagem, 5 data, 6 horas, 7 observação
+const E={titulo:1,cab:2,quebra:3,pct:4,data:5,horas:6,obs:7};
+async function planilha(abas){
+  const arq=[],tipos=[],wbR=[];let nG=0;
+  const cel=(v,r,c)=>{
+    const o=v&&typeof v==='object'?v:{v},ref=letra(c)+(r+1),s=o.s?' s="'+o.s+'"':'';
+    if(o.v===null||o.v===undefined||o.v==='')return o.s?'<c r="'+ref+'"'+s+'/>':'';
+    if(o.s===E.data)return'<c r="'+ref+'"'+s+'><v>'+Math.round(Date.parse(o.v+'T00:00:00Z')/864e5+25569)+'</v></c>';
+    return typeof o.v==='number'?'<c r="'+ref+'"'+s+'><v>'+o.v+'</v></c>':'<c r="'+ref+'"'+s+' t="inlineStr"><is><t xml:space="preserve">'+xmlE(o.v).slice(0,32000)+'</t></is></c>';
+  };
+  abas.forEach((a,i)=>{
+    const n=i+1,nome="'"+a.nome.replace(/'/g,"''")+"'";tipos.push(['/xl/worksheets/sheet'+n+'.xml','application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml']);wbR.push(['rId'+n,'worksheet','worksheets/sheet'+n+'.xml']);
+    const fixo=a.fixo?'<sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane ySplit="'+a.fixo+'" topLeftCell="A'+(a.fixo+1)+'" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>':'<sheetViews><sheetView workbookViewId="0" showGridLines="0"/></sheetViews>';
+    arq.push(['xl/worksheets/sheet'+n+'.xml',XML+'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="'+NR+'">'+'<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>'+fixo+'<cols>'+a.larguras.map((w,c)=>'<col min="'+(c+1)+'" max="'+(c+1)+'" width="'+w+'" customWidth="1"/>').join('')+'</cols><sheetData>'+a.linhas.map((l,r)=>'<row r="'+(r+1)+'">'+l.map((v,c)=>cel(v,r,c)).join('')+'</row>').join('')+'</sheetData>'+(a.filtro?'<autoFilter ref="'+a.filtro+'"/>':'')+'<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>'+(a.graficos&&a.graficos.length?'<drawing r:id="rId1"/>':'')+'</worksheet>']);
+    if(!a.graficos||!a.graficos.length)return;
+    arq.push(['xl/worksheets/_rels/sheet'+n+'.xml.rels',rels([['rId1','drawing','../drawings/drawing'+n+'.xml']])]);tipos.push(['/xl/drawings/drawing'+n+'.xml','application/vnd.openxmlformats-officedocument.drawing+xml']);
+    const D=[],dr=[];
+    a.graficos.forEach((g,k)=>{
+      nG++;dr.push(['rId'+(k+1),'chart','../charts/chart'+nG+'.xml']);tipos.push(['/xl/charts/chart'+nG+'.xml','application/vnd.openxmlformats-officedocument.drawingml.chart+xml']);
+      const[c1,r1,c2,r2]=g.pos;D.push('<xdr:twoCellAnchor><xdr:from><xdr:col>'+c1+'</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>'+r1+'</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>'+c2+'</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>'+r2+'</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="'+(k+2)+'" name="Gráfico '+(k+1)+'" descr="'+xmlE(g.titulo)+'"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId'+(k+1)+'"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>');
+      const faixa=c=>nome+'!$'+letra(c)+'$'+(g.de+1)+':$'+letra(c)+'$'+(g.ate+1),ls=a.linhas.slice(g.de,g.ate+1),val=v=>v&&typeof v==='object'?v.v:v,barra=g.tipo==='bar';
+      const fmt='<a:defRPr sz="900"><a:solidFill><a:srgbClr val="4C5F77"/></a:solidFill></a:defRPr>',tx='<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr>'+fmt+'</a:pPr><a:endParaRPr lang="pt-BR"/></a:p></c:txPr>';
+      arq.push(['xl/charts/chart'+nG+'.xml',XML+'<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="'+NR+'"><c:roundedCorners val="0"/><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1200" b="1"/></a:pPr><a:r><a:rPr lang="pt-BR" sz="1200" b="1"/><a:t>'+xmlE(g.titulo)+'</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/><c:plotArea><c:layout/><c:barChart><c:barDir val="'+(barra?'bar':'col')+'"/><c:grouping val="clustered"/><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>'+xmlE(g.serie)+'</c:v></c:tx><c:spPr><a:solidFill><a:srgbClr val="12498C"/></a:solidFill></c:spPr><c:invertIfNegative val="0"/><c:dLbls>'+tx+'<c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls><c:cat><c:strRef><c:f>'+xmlE(faixa(g.cat))+'</c:f><c:strCache><c:ptCount val="'+ls.length+'"/>'+ls.map((l,q)=>'<c:pt idx="'+q+'"><c:v>'+xmlE(val(l[g.cat]))+'</c:v></c:pt>').join('')+'</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:f>'+xmlE(faixa(g.val))+'</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="'+ls.length+'"/>'+ls.map((l,q)=>'<c:pt idx="'+q+'"><c:v>'+(+val(l[g.val])||0)+'</c:v></c:pt>').join('')+'</c:numCache></c:numRef></c:val></c:ser><c:gapWidth val="50"/><c:axId val="1001"/><c:axId val="1002"/></c:barChart><c:catAx><c:axId val="1001"/><c:scaling><c:orientation val="'+(barra?'maxMin':'minMax')+'"/></c:scaling><c:delete val="0"/><c:axPos val="'+(barra?'l':'b')+'"/><c:numFmt formatCode="General" sourceLinked="0"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>'+tx+'<c:crossAx val="1002"/><c:crosses val="autoZero"/></c:catAx><c:valAx><c:axId val="1002"/><c:scaling><c:orientation val="minMax"/><c:min val="0"/></c:scaling><c:delete val="1"/><c:axPos val="'+(barra?'t':'l')+'"/><c:numFmt formatCode="General" sourceLinked="0"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:crossAx val="1001"/><c:crosses val="autoZero"/></c:valAx></c:plotArea><c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>']);
+    });
+    arq.push(['xl/drawings/drawing'+n+'.xml',XML+'<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="'+NR+'">'+D.join('')+'</xdr:wsDr>'],['xl/drawings/_rels/drawing'+n+'.xml.rels',rels(dr)]);
+  });
+  const N=abas.length+1;wbR.push(['rId'+N,'styles','styles.xml']);tipos.push(['/xl/workbook.xml','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml'],['/xl/styles.xml','application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml']);
+  const xf=(num,font,fill,bord,al)=>'<xf numFmtId="'+num+'" fontId="'+font+'" fillId="'+fill+'" borderId="'+bord+'" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top"'+(al==='left'?' horizontal="left"':al?' wrapText="1"':'')+'/></xf>';
+  arq.push(['xl/workbook.xml',XML+'<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="'+NR+'"><sheets>'+abas.map((a,i)=>'<sheet name="'+xmlE(a.nome)+'" sheetId="'+(i+1)+'" r:id="rId'+(i+1)+'"/>').join('')+'</sheets>'+(abas.some(a=>a.filtro)?'<definedNames>'+abas.map((a,i)=>a.filtro?'<definedName name="_xlnm._FilterDatabase" localSheetId="'+i+'" hidden="1">\''+xmlE(a.nome)+"'!"+a.filtro.replace(/([A-Z]+)(\d+)/g,'$$$1$$$2')+'</definedName>':'').join('')+'</definedNames>':'')+'</workbook>'],['xl/_rels/workbook.xml.rels',rels(wbR)],
+    ['xl/styles.xml',XML+'<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/><numFmt numFmtId="165" formatCode="[h]:mm"/></numFmts><fonts count="4"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="16"/><color rgb="FF0C2A52"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><sz val="10"/><color rgb="FF4C5F77"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF12498C"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top/><bottom style="thin"><color rgb="FFD2DBE6"/></bottom><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="8">'+xf(0,0,0,0)+xf(0,1,0,0)+xf(0,2,2,0,1)+xf(0,0,0,0,1)+xf(9,0,0,0)+xf(164,0,0,0,'left')+xf(165,0,0,0)+xf(0,3,0,0)+'</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'],
+    ['_rels/.rels',rels([['rId1','officeDocument','xl/workbook.xml']])]);
+  arq.unshift(['[Content_Types].xml',XML+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'+tipos.map(([p,t])=>'<Override PartName="'+p+'" ContentType="'+t+'"/>').join('')+'</Types>']);
+  return zipar(arq);
+}
+// Slides em 13,33 x 7,5 pol. Cada item: {t:'txt',x,y,w,h,txt,tam,cor,neg,al,anc} ou {t:'ret',x,y,w,h,cor}, em polegadas.
+async function apresentacao(slides){
+  const u=v=>Math.round(v*914400),A='xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="'+NR+'" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"',raiz='<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>';
+  const cor=c=>'<a:solidFill><a:srgbClr val="'+c+'"/></a:solidFill>';
+  const forma=(o,i)=>'<p:sp><p:nvSpPr><p:cNvPr id="'+(i+2)+'" name="'+xmlE(o.nome||(o.t==='ret'?'Forma ':'Texto ')+(i+1))+'"/><p:cNvSpPr'+(o.t==='txt'?' txBox="1"':'')+'/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="'+u(o.x)+'" y="'+u(o.y)+'"/><a:ext cx="'+u(o.w)+'" cy="'+u(o.h)+'"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>'+(o.t==='ret'?cor(o.cor)+'<a:ln><a:noFill/></a:ln>':'<a:noFill/>')+'</p:spPr><p:txBody><a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="'+(o.anc||'t')+'"><a:normAutofit/></a:bodyPr><a:lstStyle/>'+(o.t==='ret'?'<a:p><a:endParaRPr lang="pt-BR"/></a:p>':String(o.txt).split('\n').map(l=>'<a:p><a:pPr algn="'+(o.al||'l')+'"/><a:r><a:rPr lang="pt-BR" sz="'+Math.round(o.tam*100)+'"'+(o.neg?' b="1"':'')+' dirty="0">'+cor(o.cor||'10233D')+'</a:rPr><a:t>'+xmlE(l)+'</a:t></a:r></a:p>').join(''))+'</p:txBody></p:sp>';
+  const arq=[],n=slides.length,P='application/vnd.openxmlformats-officedocument.presentationml.';
+  const tipos=[['/ppt/presentation.xml',P+'presentation.main+xml'],['/ppt/slideMasters/slideMaster1.xml',P+'slideMaster+xml'],['/ppt/slideLayouts/slideLayout1.xml',P+'slideLayout+xml'],['/ppt/theme/theme1.xml','application/vnd.openxmlformats-officedocument.theme+xml'],...slides.map((_,i)=>['/ppt/slides/slide'+(i+1)+'.xml',P+'slide+xml'])];
+  arq.push(['[Content_Types].xml',XML+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'+tipos.map(([p,t])=>'<Override PartName="'+p+'" ContentType="'+t+'"/>').join('')+'</Types>'],['_rels/.rels',rels([['rId1','officeDocument','ppt/presentation.xml']])],
+    ['ppt/presentation.xml',XML+'<p:presentation '+A+'><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>'+slides.map((_,i)=>'<p:sldId id="'+(256+i)+'" r:id="rId'+(i+3)+'"/>').join('')+'</p:sldIdLst><p:sldSz cx="12192000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>'],
+    ['ppt/_rels/presentation.xml.rels',rels([['rId1','slideMaster','slideMasters/slideMaster1.xml'],['rId2','theme','theme/theme1.xml'],...slides.map((_,i)=>['rId'+(i+3),'slide','slides/slide'+(i+1)+'.xml'])])],
+    ['ppt/slideMasters/slideMaster1.xml',XML+'<p:sldMaster '+A+'><p:cSld><p:bg><p:bgPr>'+cor('FFFFFF')+'<a:effectLst/></p:bgPr></p:bg><p:spTree>'+raiz+'</p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle/><p:bodyStyle/><p:otherStyle/></p:txStyles></p:sldMaster>'],
+    ['ppt/slideMasters/_rels/slideMaster1.xml.rels',rels([['rId1','slideLayout','../slideLayouts/slideLayout1.xml'],['rId2','theme','../theme/theme1.xml']])],
+    ['ppt/slideLayouts/slideLayout1.xml',XML+'<p:sldLayout '+A+' type="blank" preserve="1"><p:cSld name="Em branco"><p:spTree>'+raiz+'</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>'],['ppt/slideLayouts/_rels/slideLayout1.xml.rels',rels([['rId1','slideMaster','../slideMasters/slideMaster1.xml']])],
+    ['ppt/theme/theme1.xml',XML+'<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Registro"><a:themeElements><a:clrScheme name="Registro">'+[['dk1','10233D'],['lt1','FFFFFF'],['dk2','0C2A52'],['lt2','EDF1F6'],['accent1','12498C'],['accent2','F07D13'],['accent3','17734A'],['accent4','8DBCF2'],['accent5','8A4B00'],['accent6','4C5F77'],['hlink','12498C'],['folHlink','4C5F77']].map(([k,v])=>'<a:'+k+'><a:srgbClr val="'+v+'"/></a:'+k+'>').join('')+'</a:clrScheme><a:fontScheme name="Registro"><a:majorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme><a:fmtScheme name="Registro"><a:fillStyleLst>'+'<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'.repeat(3)+'</a:fillStyleLst><a:lnStyleLst>'+'<a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln>'.repeat(3)+'</a:lnStyleLst><a:effectStyleLst>'+'<a:effectStyle><a:effectLst/></a:effectStyle>'.repeat(3)+'</a:effectStyleLst><a:bgFillStyleLst>'+'<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'.repeat(3)+'</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>']);
+  slides.forEach((s,i)=>arq.push(['ppt/slides/slide'+(i+1)+'.xml',XML+'<p:sld '+A+'><p:cSld>'+(s.fundo?'<p:bg><p:bgPr>'+cor(s.fundo)+'<a:effectLst/></p:bgPr></p:bg>':'')+'<p:spTree>'+raiz+s.itens.map(forma).join('')+'</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>'],['ppt/slides/_rels/slide'+(i+1)+'.xml.rels',rels([['rId1','slideLayout','../slideLayouts/slideLayout1.xml']])]));
+  return zipar(arq);
+}
+// ==== Leitura de e-mails antigos: .msg do Outlook (arquivo composto), .eml e texto ====
+function lerMsg(u){
+  const d=new DataView(u.buffer,u.byteOffset,u.byteLength),FIM=0xfffffffa,ruim=()=>{throw new Error('Arquivo .msg inválido ou incompleto.')};
+  if(u.length<512||d.getUint32(0)!==0xd0cf11e0||d.getUint32(4)!==0xa1b11ae1)ruim();
+  const sz=1<<d.getUint16(30,true),mz=1<<d.getUint16(32,true),g=o=>o+4<=u.length?d.getUint32(o,true):ruim(),corte=g(56);
+  const difat=[];for(let i=0;i<109;i++)difat.push(g(76+4*i));
+  for(let s=g(68),k=g(72);k-->0&&s<FIM;){const o=(s+1)*sz;for(let i=0;i<sz/4-1;i++)difat.push(g(o+4*i));s=g(o+sz-4)}
+  const fat=[];for(const f of difat.filter(x=>x<FIM).slice(0,g(44)))for(let i=0;i<sz/4;i++)fat.push(g((f+1)*sz+4*i));
+  const juntar=l=>{const o=new Uint8Array(l.reduce((s,x)=>s+x.length,0));let p=0;for(const x of l){o.set(x,p);p+=x.length}return o};
+  const cadeia=(s,tab,ler)=>{const l=[],v=new Set();while(s<FIM&&!v.has(s)){v.add(s);l.push(ler(s));s=tab[s]===undefined?FIM:tab[s]}return juntar(l)},setor=s=>u.subarray((s+1)*sz,(s+2)*sz);
+  const dir=cadeia(g(48),fat,setor),dd=new DataView(dir.buffer),ent=[];
+  for(let i=0;i+128<=dir.length;i+=128){const n=dd.getUint16(i+64,true);ent.push({nome:new TextDecoder('utf-16le').decode(dir.subarray(i,i+Math.max(0,n-2))),esq:dd.getUint32(i+68,true),dir:dd.getUint32(i+72,true),filho:dd.getUint32(i+76,true),ini:dd.getUint32(i+116,true),tam:dd.getUint32(i+120,true)})}
+  if(!ent.length)ruim();
+  const mini=cadeia(ent[0].ini,fat,setor),mb=cadeia(g(60),fat,setor),md=new DataView(mb.buffer),mf=[];for(let i=0;i+4<=mb.length;i+=4)mf.push(md.getUint32(i,true));
+  const raiz=new Map(),pilha=[ent[0].filho],vis=new Set();while(pilha.length){const i=pilha.pop();if(i>=ent.length||vis.has(i))continue;vis.add(i);const e=ent[i];raiz.set(e.nome.toUpperCase(),e);pilha.push(e.esq,e.dir)}
+  const ler=e=>(e.tam<corte?cadeia(e.ini,mf,s=>mini.subarray(s*mz,(s+1)*mz)):cadeia(e.ini,fat,setor)).slice(0,e.tam);
+  const prop=id=>{const w=raiz.get('__SUBSTG1.0_'+id+'001F'),a=raiz.get('__SUBSTG1.0_'+id+'001E');return w?new TextDecoder('utf-16le').decode(ler(w)):a?new TextDecoder('windows-1252').decode(ler(a)):''};
+  let corpo=prop('1000');if(!corpo.trim()){const h=raiz.get('__SUBSTG1.0_10130102');if(h)corpo=semHtml(new TextDecoder(/charset=["']?utf-8/i.test(new TextDecoder('latin1').decode(ler(h).slice(0,2000)))?'utf-8':'windows-1252').decode(ler(h)))}
+  let enviado=null;const pr=raiz.get('__PROPERTIES_VERSION1.0');if(pr){const b=ler(pr),v=new DataView(b.buffer);for(let i=32;i+16<=b.length;i+=16)if([0x00390040,0x0e060040].includes(v.getUint32(i,true))){const t=Number(v.getBigUint64(i+8,true)/10000n)-11644473600000;if(t>0&&(!enviado||v.getUint32(i,true)===0x00390040))enviado=new Date(t).toISOString()}}
+  return{assunto:prop('0037'),corpo,enviado};
+}
+const semHtml=h=>h.replace(/<(style|script|head)[\s\S]*?<\/\1>/gi,'').replace(/\r?\n/g,' ').replace(/<br\s*\/?>|<\/(p|div|tr|li|h\d)>/gi,'\n').replace(/<li[^>]*>/gi,'- ').replace(/<[^>]+>/g,'').replace(/&nbsp;/g,' ').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#(\d+);/g,(_,n)=>String.fromCodePoint(Math.min(+n,0x10ffff))).replace(/&amp;/g,'&');
+function lerEml(u){
+  const lat=b=>{let s='';for(let i=0;i<b.length;i+=8192)s+=String.fromCharCode.apply(null,b.subarray(i,i+8192));return s},dec=(s,cs)=>{const b=Uint8Array.from(s,c=>c.charCodeAt(0)&255);try{return new TextDecoder(cs||'utf-8').decode(b)}catch(e){return new TextDecoder('windows-1252').decode(b)}};
+  const palavra=s=>s.replace(/\?=\s+=\?/g,'?==?').replace(/=\?([^?]+)\?([bq])\?([^?]*)\?=/gi,(_,c,e,t)=>{try{return dec(e.toLowerCase()==='b'?atob(t):t.replace(/_/g,' ').replace(/=([0-9a-f]{2})/gi,(_2,x)=>String.fromCharCode(parseInt(x,16))),c)}catch(x){return t}});
+  const parte=s=>{const i=s.search(/\r?\n\r?\n/),cab=(i<0?s:s.slice(0,i)).replace(/\r?\n[ \t]+/g,' '),corpo=i<0?'':s.slice(i).replace(/^\r?\n\r?\n/,''),h=n=>{const m=new RegExp('^'+n+':[ \\t]*(.*)$','im').exec(cab);return m?m[1].trim():''};return{h,corpo}};
+  const texto=(s,n=0)=>{const p=parte(s),ct=p.h('Content-Type')||'text/plain',b=/boundary="?([^";]+)"?/i.exec(ct);if(/attachment/i.test(p.h('Content-Disposition')))return null;
+    if(/^multipart\//i.test(ct)&&b&&n<8){const ps=p.corpo.split('--'+b[1]).slice(1,-1).map(x=>texto(x.replace(/^\r?\n/,''),n+1)).filter(Boolean);return ps.find(x=>!x.html)||ps[0]||null}
+    if(!/^text\/(plain|html)/i.test(ct))return null;const cte=p.h('Content-Transfer-Encoding').toLowerCase(),cs=(/charset="?([^";]+)"?/i.exec(ct)||[])[1];let c=p.corpo;
+    if(cte==='base64')try{c=atob(c.replace(/[^A-Za-z0-9+/=]/g,''))}catch(e){return null}else if(cte==='quoted-printable')c=c.replace(/=\r?\n/g,'').replace(/=([0-9a-f]{2})/gi,(_,x)=>String.fromCharCode(parseInt(x,16)));
+    c=dec(c,cs);const html=/html/i.test(ct);return{html,t:html?semHtml(c):c}};
+  const s=lat(u),p=parte(s),t=texto(s),q=Date.parse(p.h('Date'));if(!p.h('Subject')&&!p.h('From'))throw new Error('Arquivo .eml inválido.');
+  return{assunto:palavra(p.h('Subject')),corpo:t?t.t:'',enviado:isNaN(q)?null:new Date(q).toISOString()};
+}
+const MESX=['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
+const SEMX=['domingo','segunda','terça','quarta','quinta','sexta','sábado'];
+// Assunto no padrão "Trabalhos Realizados - Nome - 08x17 - 06/11/2026 - Sexta". Ano com 2 ou 3 dígitos é erro de digitação conhecido.
+function lerAssunto(s){
+  const m=/trabalhos?\s+realizados?/i.test(s)&&/(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{2,4})/.exec(s.replace(/\d{1,2}(:\d\d)?\s*x\s*\d{1,2}(:\d\d)?/gi,' '));if(!m)return null;
+  let a=m[3];a=a.length===4?a:'20'+a.slice(-2);const k=a+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0');
+  if(isNaN(Date.parse(k+'T12:00:00Z'))||new Date(k+'T12:00:00Z').toISOString().slice(0,10)!==k)return null;
+  const j=/(\d{1,2}(?::\d\d)?)\s*x\s*(\d{1,2}(?::\d\d)?)/i.exec(s),w=SEMX.findIndex(x=>new RegExp(x.slice(0,3)+'\\S*\\s*$','i').test(s.trim()));
+  return{dia:k,jornada:j?j[1].padStart(2,'0')+'x'+j[2].padStart(2,'0'):'',semanaErrada:w>=0&&w!==new Date(k+'T12:00:00Z').getUTCDay()};
+}
+// Uma conversa encadeada traz vários dias: cada "De: / Enviada em: / Assunto:" começa um e-mail.
+function separarEmails({assunto,corpo,enviado}){
+  const t=corpo.replace(/\r\n?/g,'\n').replace(/\u00a0/g,' '),re=/^[ >]*\*?(?:De|From):\*?[^\n]*\n(?:[ >]*\n)?(?:[^\n]*\n){0,8}?[ >]*\*?(?:Assunto|Subject):\*?[ \t]*([^\n]*)/gim,l=[];let m;
+  const cab=[];while((m=re.exec(t)))cab.push({i:m.index,f:m.index+m[0].length,assunto:m[1].trim(),cab:m[0]});
+  l.push({assunto,enviado,corpo:t.slice(0,cab.length?cab[0].i:undefined)});
+  cab.forEach((c,i)=>{const e=/(?:Enviad[ao](?: em)?|Sent|Data|Date):\*?\s*([^\n]*)/i.exec(c.cab),x=e&&/(\d{1,2})(?:º)?\s+de\s+([a-zç]+)\s+de\s+(\d{4})\D*(\d{1,2}):(\d{2})/i.exec(e[1]),y=e&&!x&&/(\d{1,2})\/(\d{1,2})\/(\d{4})\D*(\d{1,2}):(\d{2})/.exec(e[1]);let q=null;
+    if(x||y){const mes=x?MESX.indexOf(x[2].toLowerCase())+1:+y[2],z=x||y;if(mes)q=z[3]+'-'+String(mes).padStart(2,'0')+'-'+z[1].padStart(2,'0')+'T'+z[4].padStart(2,'0')+':'+z[5]+':00-03:00'}
+    l.push({assunto:c.assunto,enviado:q&&!isNaN(Date.parse(q))?new Date(q).toISOString():null,corpo:t.slice(c.f,cab[i+1]?cab[i+1].i:undefined)})});
+  return l;
+}
+function lerCorpoAntigo(c){
+  const itens=[],tarefas=[];let alvo=itens,ult=null;
+  for(const cru of c.split('\n')){
+    const l=cru.replace(/^[ >\t]+/,'').trimEnd();if(!l)continue;
+    if(/^tarefas?\s+(a|à)\s+(realizar|fazer)/i.test(l)){alvo=tarefas;ult=null;continue}
+    if(/^(at\.?|att\.?|atenciosamente|abs\.?|grato)[.,]?\s*$/i.test(l))break;
+    const b=/^[-–—•·]\s*(.+)$/.exec(l),s=/^(?:[*▪§]|o(?=\s))\s*(.+)$/.exec(l);
+    if(b){ult={texto:b[1].trim(),sub:[]};alvo.push(ult)}else if(s&&ult)ult.sub.push(s[1].trim());
+    else if(s){ult={texto:s[1].trim(),sub:[]};alvo.push(ult)}
+    else if(ult)ult.texto+=' '+l.trim();
+    else if(!/^(bom dia|boa tarde|boa noite|ol[aá]|prezad|segue|sra?\.?\s)/i.test(l)&&!/^[^\s]+( [^\s]+){0,3}[,:]$/.test(l)){alvo.push({texto:l.trim(),sub:[],solta:true})}
+  }
+  return{itens,tarefas};
+}
+
+const VERSAO_APP='2.0.0';
 const DEF={id:'main',nome:'',
   para:[],
   cc:[],
@@ -980,48 +1117,14 @@ function makeApp(store,now=()=>Date.now()){
   }
   const maisDias=(k,n)=>new Date(Date.parse(k+'T12:00:00Z')+n*864e5).toISOString().slice(0,10);
   const diffDias=(a,b)=>Math.round((Date.parse(b+'T12:00:00Z')-Date.parse(a+'T12:00:00Z'))/864e5);
-  async function indicadores(mes){
-    if(!/^\d{4}-\d{2}$/.test(mes))throw new Error('Mês inválido.');
-    const acts=(await store.all('activities')).filter(a=>a.diaRef.startsWith(mes));
-    const dias=[...new Set(acts.map(a=>a.diaRef))].sort();
-    const sel=new Set((await store.all('days')).map(d=>d.day));
-    const cat={},def={D0:0,D1:0,'D2+':0,antesDoDia:0,naoEnviado:0};
-    for(const a of acts)cat[a.categoria]=(cat[a.categoria]||0)+1;
-    for(const d of dias){
-      if(!sel.has(d))continue;
-      const env=await store.get('config','envio-'+d);
-      if(!env){def.naoEnviado++;continue}
-      const g=diffDias(d,dayKey(Date.parse(env.enviadoEm)));
-      if(g<0)def.antesDoDia++;else if(g===0)def.D0++;else if(g===1)def.D1++;else def['D2+']++;
-    }
-    const evs=(await store.all('evidences')).filter(e=>e.diaRef.startsWith(mes)).length;
-    const selados=dias.filter(d=>sel.has(d)).length;
-    return{mes,diasComRegistro:dias.length,selados,abertos:dias.length-selados,atividades:acts.length,
-      retroativos:acts.filter(a=>a.retroativo).length,retificacoes:acts.filter(a=>a.retificaId).length,
-      evidencias:evs,mediaEvidenciasPorDia:dias.length?Math.round(evs/dias.length*10)/10:0,porCategoria:cat,defasagem:def};
-  }
-  async function exportarCsv(f={}){
+  async function exportarCsv(f={},semObs=false){
     const rows=await buscar(f);
     const sanit=v=>{let s=v==null?'':String(v);if(/^[=+\-@\t\r]/.test(s))s="'"+s;return /[";\n\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s};
     const L=['dia;registrado_em;categoria;status;atividade;tipo_documento;numero_documento;evidencias;retroativo;retificacao_de;selado;hora_execucao;duracao_min;local;pessoas;prioridade;outros_documentos;observacao_interna'];
-    for(const a of rows)L.push([a.diaRef,dataHora(a.criadoEm),a.categoria,a.status,a.texto,a.docTipo||'',a.docNum||'',a.evidencias,a.retroativo?'sim':'não',a.retificaId||'',a.selado?'sim':'não',a.horaExec||'',a.duracao||'',a.local||'',a.pessoas||'',a.prioridade||'Normal',(a.docsExtra||[]).map(d=>d.tipo+' '+d.num).join(', '),a.obs||''].map(sanit).join(';'));
+    for(const a of rows)L.push([a.diaRef,dataHora(a.criadoEm),a.categoria,a.status,a.texto,a.docTipo||'',a.docNum||'',a.evidencias,a.retroativo?'sim':'não',a.retificaId||'',a.selado?'sim':'não',a.horaExec||'',a.duracao||'',a.local||'',a.pessoas||'',a.prioridade||'Normal',(a.docsExtra||[]).map(d=>d.tipo+' '+d.num).join(', '),...(semObs?[]:[a.obs||''])].map(sanit).join(';'));
+    if(semObs)L[0]=L[0].replace(';observacao_interna','');
     await log('exportar.csv',{linhas:rows.length,filtro:Object.keys(f).filter(k=>f[k]).sort()});
     return '\ufeff'+L.join('\r\n')+'\r\n';
-  }
-  async function relatorioHtml(mes){
-    const ind=await indicadores(mes),rows=await buscar({de:mes+'-01',ate:mes+'-31'});
-    const cats=Object.entries(ind.porCategoria).sort((a,b)=>b[1]-a[1]).map(([k,v])=>'<tr><td>'+escH(k)+'</td><td>'+v+'</td></tr>').join('')||'<tr><td colspan=2>Sem atividades</td></tr>';
-    const H=[];
-    H.push('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Relatório '+escH(mes)+'</title><style>body{font:12px/1.4 Arial,sans-serif;color:#111;margin:20px}h1{font-size:17px}h2{font-size:14px;margin-top:16px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #999;padding:3px 5px;text-align:left;vertical-align:top}.k{margin:3px 14px 3px 0;display:inline-block}@media print{@page{margin:12mm}}</style></head><body>');
-    H.push('<h1>Relatório mensal de registro de trabalhos · '+escH(mes)+'</h1>');
-    H.push('<p class="k"><b>Dias com registro:</b> '+ind.diasComRegistro+'</p><p class="k"><b>Fechados:</b> '+ind.selados+'</p><p class="k"><b>Abertos:</b> '+ind.abertos+'</p><p class="k"><b>Atividades:</b> '+ind.atividades+'</p><p class="k"><b>Retroativos:</b> '+ind.retroativos+'</p><p class="k"><b>Retificações:</b> '+ind.retificacoes+'</p><p class="k"><b>Evidências:</b> '+ind.evidencias+' ('+ind.mediaEvidenciasPorDia+' por dia)</p>');
-    H.push('<h2>Defasagem entre registro e envio (dias fechados)</h2><table><tr><th>Mesmo dia</th><th>D+1</th><th>D+2 ou mais</th><th>Não enviado</th><th>Antes do dia (anomalia)</th></tr><tr><td>'+ind.defasagem.D0+'</td><td>'+ind.defasagem.D1+'</td><td>'+ind.defasagem['D2+']+'</td><td>'+ind.defasagem.naoEnviado+'</td><td>'+ind.defasagem.antesDoDia+'</td></tr></table>');
-    H.push('<h2>Atividades por categoria</h2><table><tr><th>Categoria</th><th>Quantidade</th></tr>'+cats+'</table>');
-    H.push('<h2>Atividades</h2><table><tr><th>Dia</th><th>Hora</th><th>Categoria</th><th>Atividade</th><th>Documento</th><th>Situação</th></tr>');
-    for(const a of rows)H.push('<tr><td>'+escH(brDate(a.diaRef))+'</td><td>'+escH(periodo(a)||hora(a.criadoEm))+'</td><td>'+escH(a.categoria)+'</td><td><span style="white-space:pre-wrap">'+escH(a.texto)+'</span>'+(complemento(a)?'<br><i>'+escH(complemento(a))+'</i>':'')+'</td><td>'+escH(docsTxt(a).join(', '))+'</td><td>'+(a.selado?'selado':'aberto')+(a.retroativo?', retroativo':'')+(a.retificaId?', retificação':'')+'</td></tr>');
-    H.push('</table><p class="k">Gerado em '+escH(dataHora(now()))+'.</p></body></html>');
-    await log('relatorio.gerar',{mes,atividades:rows.length});
-    return H.join('');
   }
   async function auditoria(tipo){
     const all=(await store.all('audit')).sort((a,b)=>b.n-a.n);
@@ -1146,6 +1249,7 @@ function makeApp(store,now=()=>Date.now()){
     for(const x of extras)if(!x||!/^((ausencia|ausencia-anulada|envio|retrato|parcial)-\d{4}-\d{2}-\d{2}|versoes-A\d{6,})$/.test(x.id))falha('Marcação de dia inválida no arquivo.');
   }
   const configValida=c=>c&&typeof c==='object'&&Array.isArray(c.para)&&Array.isArray(c.cc)&&Array.isArray(c.categorias)&&c.categorias.length&&c.jornada?{...c,id:'main',jornadas:Array.isArray(c.jornadas)&&c.jornadas.every(j=>j&&typeof j.desde==='string'&&Array.isArray(j.dias))?c.jornadas:undefined,rotinas:Array.isArray(c.rotinas)?c.rotinas:undefined}:null;
+  const antigosOk=l=>(Array.isArray(l)?l:[]).filter(x=>x&&x.tipo==='antigo'&&isDia(x.dia)&&x.id==='antigo-'+x.dia&&Array.isArray(x.itens)&&x.itens.every(i=>i&&typeof i.texto==='string'&&Array.isArray(i.sub)));
   async function importarTudo(o){
     if(!o||typeof o!=='object'||Array.isArray(o)||o.versao!==1)throw new Error('O arquivo não é um backup versão 1 deste registro.');
     for(const k of['atividades','evidencias','selos','pendencias','auditoria'])if(!Array.isArray(o[k]))throw new Error('Campo ausente no backup: '+k+'.');
@@ -1164,6 +1268,7 @@ function makeApp(store,now=()=>Date.now()){
     const cfgNova=configValida(o.config);
     const ops=[...o.atividades.map(a=>['activities',a]),...o.evidencias.map(({base64,semConteudo:_s,grande:_g,...m})=>['evidences',{...m,gravada:false}]),
       ...o.selos.map(x=>['days',x]),...o.pendencias.map(x=>['pendings',x]),...extras.map(x=>['config',x]),...o.auditoria.map(x=>['audit',x])];
+    ops.push(...antigosOk(o.antigos).map(x=>['documents',x]));if(o.destaques&&typeof o.destaques==='object')ops.push(['config',{id:'destaques',m:Object.fromEntries(Object.keys(o.destaques).filter(k=>/^A\d{6,}$/.test(k)).map(k=>[k,true]))}]);
     if(o.origemPendencias)ops.push(['config',{...o.origemPendencias,id:'origem-pend'}]);
     // Confere tudo em memória antes de gravar qualquer coisa.
     const ensaio=memStore();await ensaio.lote(ops);
@@ -1182,43 +1287,6 @@ function makeApp(store,now=()=>Date.now()){
     return{atividades:o.atividades.length,evidencias:o.evidencias.length,selos:o.selos.length,pendencias:o.pendencias.length,semConteudo};
   }
   // ---- Painel gerencial (somente números e categorias; nunca o texto das atividades)
-  async function painel(mes){
-    const ind=await indicadores(mes);
-    const acts=(await store.all('activities')).filter(a=>a.diaRef.startsWith(mes));
-    const diasEv=new Set((await store.all('evidences')).map(e=>e.diaRef));
-    const dias=[...new Set(acts.map(a=>a.diaRef))];
-    const status={'Concluída':0,'Em andamento':0,'Aguardando':0};
-    for(const a of acts)status[a.status]=(status[a.status]||0)+1;
-    const hoje=dayKey(now());
-    const abertas=(await store.all('pendings')).filter(pendente);
-    const docs=await documentosAbertos();
-    const idades=docs.filter(d=>d.ultimaData).map(d=>diffDias(d.ultimaData,hoje));
-    return{mes,atividades:ind.atividades,diasComRegistro:ind.diasComRegistro,selados:ind.selados,abertos:ind.abertos,
-      pctConcluidas:acts.length?Math.round(status['Concluída']/acts.length*100):0,
-      pctSelados:dias.length?Math.round(ind.selados/dias.length*100):0,
-      status,defasagem:ind.defasagem,categorias:ind.porCategoria,
-      pendencias:{abertas:abertas.length,vencidas:abertas.filter(p=>p.prazo&&p.prazo<hoje).length},
-      documentosEmAcompanhamento:docs.length,
-      documentoMaisAntigoDias:idades.length?Math.max(...idades):0,
-      qualidade:{retificacoes:ind.retificacoes,retroativos:ind.retroativos,evidencias:ind.evidencias,
-        diasSemEvidencia:dias.filter(d=>!diasEv.has(d)).length}};
-  }
-  async function painelHtml(mes){
-    const p=await painel(mes);
-    const F='font-family:Arial,sans-serif;font-size:12px;color:#111';
-    const linha=(k,v)=>'<tr><td style="border:1px solid #999;padding:4px 6px">'+escH(k)+'</td><td style="border:1px solid #999;padding:4px 6px;text-align:right">'+escH(v)+'</td></tr>';
-    const cats=Object.entries(p.categorias).sort((a,b)=>b[1]-a[1]).map(([k,v])=>linha(k,v)).join('')||'<tr><td colspan=2>Sem atividades</td></tr>';
-    await log('painel.gerar',{mes});
-    return '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Painel '+escH(mes)+'</title><style>@media print{@page{margin:12mm}}</style></head><body style="'+F+';margin:20px">'
-      +'<h1 style="font-size:18px">Painel gerencial de trabalhos · '+escH(mes)+'</h1>'
-      +'<p>Atividades: '+p.atividades+' · Concluídas: '+p.pctConcluidas+'% · Dias fechados: '+p.selados+' de '+p.diasComRegistro+' ('+p.pctSelados+'%)</p>'
-      +'<h2 style="font-size:14px">Situação das atividades</h2><table style="border-collapse:collapse;width:100%">'+linha('Concluída',p.status['Concluída']||0)+linha('Em andamento',p.status['Em andamento']||0)+linha('Aguardando',p.status['Aguardando']||0)+'</table>'
-      +'<h2 style="font-size:14px">Carga por categoria</h2><table style="border-collapse:collapse;width:100%">'+cats+'</table>'
-      +'<h2 style="font-size:14px">Defasagem de envio</h2><table style="border-collapse:collapse;width:100%">'+linha('Mesmo dia',p.defasagem.D0)+linha('D+1',p.defasagem.D1)+linha('D+2 ou mais',p.defasagem['D2+'])+linha('Não enviado',p.defasagem.naoEnviado)+'</table>'
-      +'<h2 style="font-size:14px">Pendências e documentos</h2><table style="border-collapse:collapse;width:100%">'+linha('Pendências em aberto',p.pendencias.abertas)+linha('Pendências vencidas',p.pendencias.vencidas)+linha('Documentos em acompanhamento',p.documentosEmAcompanhamento)+linha('Dias desde o registro mais antigo em aberto',p.documentoMaisAntigoDias)+'</table>'
-      +'<h2 style="font-size:14px">Qualidade do registro</h2><table style="border-collapse:collapse;width:100%">'+linha('Retificações',p.qualidade.retificacoes)+linha('Retroativos',p.qualidade.retroativos)+linha('Dias sem evidência',p.qualidade.diasSemEvidencia)+linha('Evidências anexadas',p.qualidade.evidencias)+'</table>'
-      +'<p style="margin-top:14px;color:#555">Relatório sem texto das atividades. Gerado em '+escH(dataHora(now()))+'.</p></body></html>';
-  }
   // ---- Migração: mover o conteúdo das fotos para a área própria (uma vez, na abertura)
   async function migrarEvidencias(){
     let n=0;
@@ -1408,6 +1476,7 @@ function makeApp(store,now=()=>Date.now()){
       await wf(dir,'auditoria.log',await lacrar((await audit()).map(canon).join('\n')));
       await wf(dir,'selos.json',await lacrar(canon((await store.all('days')).sort((x,y)=>x.day<y.day?-1:1))));
       await wf(dir,'pendencias.json',await lacrar(canon(await store.all('pendings'))));
+      const an=await antigos();if(an.length)await wf(dir,'historico-antigo.json',await lacrar(canon({antigos:an})));
       for(const pp of await store.all('pendings'))for(const f of pp.fotos||[]){const mk='pfoto-'+f.id;if(await store.get('config',mk))continue;const bb=await store.get('evidenceBytes',f.id);if(!bb)continue;await wf(dir,'fotos-pendencias/'+f.id.replace(/[^A-Za-z0-9-]/g,'_')+'.bin',bb.bytes);await store.put('config',{id:mk,em:new Date(now()).toISOString()})}
       st.ultima=new Date(now()).toISOString();st.erro=null;await fila();return true;
     }catch(e){st.erro=e.message;await fila();await log('backup.falha',{erro:e.message.slice(0,120)});return false}
@@ -1522,6 +1591,7 @@ function makeApp(store,now=()=>Date.now()){
       ...atividades.map(x=>['activities',x]),...evidencias.map(x=>['evidences',x]),...selos.map(x=>['days',x]),...pend.map(x=>['pendings',x]),...extras.map(x=>['config',x]),...auditoria.map(x=>['audit',x]),
       ['config',{id:'seq',A:maiorSeq('A',atividades,auditoria),V:maiorSeq('V',evidencias,auditoria)}]];
     if(cfgNova)ops.push(['config',cfgNova]);
+    try{ops.push(...antigosOk(JSON.parse(await txt(root,'historico-antigo.json')).antigos).map(x=>['documents',x]))}catch(e){}
     await store.lote(ops);dir=root;
     r.atividades=atividades.length;r.evidencias=bytes.size;
     await log('pasta.restaurar',{atividades:r.atividades,evidencias:r.evidencias,problemas:r.problemas.length});
@@ -1539,11 +1609,11 @@ function makeApp(store,now=()=>Date.now()){
       envios:(await store.all('config')).filter(c=>String(c.id).startsWith('envio-')),
       parciais:(await store.all('config')).filter(c=>String(c.id).startsWith('parcial-')),versoesEdicao:(await store.all('config')).filter(c=>String(c.id).startsWith('versoes-')),
       retratos:(await store.all('config')).filter(c=>String(c.id).startsWith('retrato-')),
-      origemPendencias:(await store.get('config','origem-pend'))||null};
+      origemPendencias:(await store.get('config','origem-pend'))||null,antigos:await antigos(),destaques:await destaques()};
   }
   // Tudo que grava passa por uma fila única; as funções internas chamam umas às outras sem a fila, então não há impasse.
   const S=f=>(...a)=>travaOp(()=>f(...a));
-  const seguro=Object.fromEntries(Object.entries({setConfig,criar,editar,excluir,anexar,removerEv,iniciar,useDir,setDir,flush,restaurar,importarTudo,migrarEvidencias,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,importarPendencias,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,salvarRascunho,limparRascunho,copiarDiaAnterior,vincularPendencia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,editarLegenda,fecharAte,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,importarPonto,gravarPonto,criarPendencia,editarPendencia,moverPendencia,excluirPendencia,confirmarSaida,configurarProtecao,removerProtecao,backupSemanal,ativarSync,desativarSync,trocarPrincipal,mesclar,resolverConflito,resolverSobra}).map(([k,f])=>[k,S(f)]));
+  const seguro=Object.fromEntries(Object.entries({setConfig,criar,editar,excluir,anexar,removerEv,iniciar,useDir,setDir,flush,restaurar,importarTudo,migrarEvidencias,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,importarPendencias,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,salvarRascunho,limparRascunho,copiarDiaAnterior,vincularPendencia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,editarLegenda,fecharAte,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,importarPonto,gravarPonto,criarPendencia,editarPendencia,moverPendencia,excluirPendencia,confirmarSaida,configurarProtecao,removerProtecao,backupSemanal,ativarSync,desativarSync,trocarPrincipal,mesclar,resolverConflito,resolverSobra,destacar,importarAntigos,apagarAntigos}).map(([k,f])=>[k,S(f)]));
   // ---- Sugestões: textos já usados, do mais frequente ao menos; locais e pessoas para completar
   async function vocabulario(){
     const m=new Map(),loc=new Map(),pes=new Map(),soma=(x,v)=>{if(v)x.set(v,(x.get(v)||0)+1)};
@@ -1884,9 +1954,143 @@ function makeApp(store,now=()=>Date.now()){
     await store.lote([['config',m],['config',null,id]]);await log('sync.sobra',{item:id,nova:novo});if(novo)await mark(dayKey(now()));return novo;
   }
   async function outrosAparelhos(){return(await store.all('config')).filter(x=>/^sync-base-/.test(x.id)).map(x=>({uid:x.id.slice(10),nome:x.nome,em:x.em,visto:x.visto,principal:x.principal}))}
+  // ==== Relatórios por período ====
+  const curto=k=>k.slice(8)+'/'+k.slice(5,7),MA=['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'],MN=['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
+  const ultimoDia=m=>new Date(Date.UTC(+m.slice(0,4),+m.slice(5,7),0)).getUTCDate(),segunda=k=>somaD(k,-((semana(k)+6)%7));
+  // tipo: semana, mes, semestre, ano ou livre. "ref" é um dia dentro do período.
+  function periodoDe(tipo,ref,ate){
+    if(!isDia(ref))throw new Error('Data inválida.');const a=ref.slice(0,4),m=ref.slice(0,7);
+    if(tipo==='semana'){const i=segunda(ref);return{de:i,ate:somaD(i,6),titulo:'Semana de '+curto(i)+' a '+brDate(somaD(i,6))}}
+    if(tipo==='mes')return{de:m+'-01',ate:m+'-'+ultimoDia(m),titulo:MN[+m.slice(5)-1]+' de '+a};
+    if(tipo==='semestre'){const p=+m.slice(5)<7;return{de:a+(p?'-01-01':'-07-01'),ate:a+(p?'-06-30':'-12-31'),titulo:(p?'1º':'2º')+' semestre de '+a}}
+    if(tipo==='ano')return{de:a+'-01-01',ate:a+'-12-31',titulo:'Ano de '+a};
+    if(!isDia(ate)||ate<ref)throw new Error('Período inválido: confira as datas.');if(diffDias(ref,ate)>1830)throw new Error('Período acima de cinco anos.');
+    return{de:ref,ate,titulo:brDate(ref)+' a '+brDate(ate)};
+  }
+  const vizinho=(tipo,ref,n)=>{const p=periodoDe(tipo,ref);if(tipo==='semana')return somaD(p.de,7*n);const d=new Date(p.de+'T12:00:00Z');d.setUTCMonth(d.getUTCMonth()+n*({mes:1,semestre:6,ano:12}[tipo]));return d.toISOString().slice(0,10)};
+  const destaques=async()=>((await store.get('config','destaques'))||{m:{}}).m;
+  // A marca fica fora da atividade: dá para destacar um registro de dia fechado sem mudar o que foi fechado.
+  async function destacar(id,sim){if(!await store.get('activities',id))throw new Error('Atividade inexistente.');const m=await destaques();if(sim)m[id]=true;else delete m[id];await store.put('config',{id:'destaques',m})}
+  async function relatorio(de,ate,titulo,pessoal=false){
+    const no=k=>k>=de&&k<=ate,cfg=await getConfig(),s=await lerSituacoes(),rows=(await buscar({de,ate})).sort((x,y)=>x.diaRef!==y.diaRef?(x.diaRef<y.diaRef?-1:1):porHora(x,y)),des=await destaques(),hoje=s.hoje;
+    const r={de,ate,titulo,pessoal,nome:cfg.nome||'',total:rows.length,status:{'Concluída':0,'Em andamento':0,'Aguardando':0},min:0,comTempo:0,evidencias:0,retroativos:0,retificacoes:0},cat=new Map(),porMes=diffDias(de,ate)>62,porDia=diffDias(de,ate)<10,b=new Map(),chave=k=>porMes?k.slice(0,7):porDia?k:segunda(k);r.granTxt=porMes?'por mês':porDia?'por dia':'por semana';r.granCab=porMes?'Mês':porDia?'Dia':'Semana';
+    for(let k=de;k<=ate&&k<=hoje;k=somaD(k,porMes?28:porDia?1:7)){b.set(chave(k),null)}if(ate<=hoje||hoje>=de)b.set(chave(ate<hoje?ate:hoje),null);
+    for(const k of[...b.keys()])b.set(k,{n:0,concluidas:0,min:0,evidencias:0,antigos:0});
+    const bal=k=>{const c=chave(k);if(!b.has(c))b.set(c,{n:0,concluidas:0,min:0,evidencias:0,antigos:0});return b.get(c)};
+    for(const a of rows){
+      const x=bal(a.diaRef),c=cat.get(a.categoria)||{categoria:a.categoria,n:0,min:0,comTempo:0};
+      r.status[a.status]=(r.status[a.status]||0)+1;x.n++;c.n++;if(a.status==='Concluída')x.concluidas++;x.evidencias+=a.evidencias;r.evidencias+=a.evidencias;
+      if(a.duracao){r.min+=a.duracao;r.comTempo++;x.min+=a.duracao;c.min+=a.duracao;c.comTempo++}
+      if(a.retroativo)r.retroativos++;if(a.retificaId)r.retificacoes++;cat.set(a.categoria,c);
+    }
+    r.categorias=[...cat.values()].sort((x,y)=>y.n-x.n||x.categoria.localeCompare(y.categoria,'pt-BR'));
+    // E-mails antigos: contados à parte, nunca somados aos registros do app.
+    const ant=(await store.all('documents')).filter(x=>x.tipo==='antigo'&&no(x.dia));for(const x of ant)bal(x.dia).antigos+=x.itens.length;
+    r.antigos={dias:ant.length,itens:ant.reduce((t,x)=>t+x.itens.length,0)};
+    r.evolucao=[...b].sort((x,y)=>x[0]<y[0]?-1:1).map(([k,v])=>({rotulo:porMes?MA[+k.slice(5,7)-1]+'/'+k.slice(2,4):porDia?SEMX[semana(k)].slice(0,3)+' '+curto(k):curto(k<de?de:k)+' a '+curto(somaD(k,6)>ate?ate:somaD(k,6)),...v}));
+    const d=r.dias={registro:0,fechados:0,enviados:0,semRegistro:0,justificados:0,feriados:0,ausencias:{}};
+    for(let k=de;k<=ate&&k<=hoje;k=somaD(k,1)){const x=s.de(k);if(x.n)d.registro++;if(x.sit==='fechado'||x.sit==='enviado')d.fechados++;if(x.sit==='enviado')d.enviados++;if(x.feriado&&semana(k)%6)d.feriados++;
+      if(x.sit==='ausente'){const m=pessoal?x.motivo:motivoPublico(x.motivo);d.ausencias[m]=(d.ausencias[m]||0)+1}else if(x.sit==='vazio'&&x.util&&k<hoje){if(x.justificativa)d.justificados++;else d.semRegistro++}}
+    r.envio={mesmo:0,um:0,mais:0,nao:0};const comEv=new Set(rows.filter(a=>a.evidencias).map(a=>a.diaRef));d.semEvidencia=new Set(rows.map(a=>a.diaRef)).size-comEv.size;
+    const envs=new Map((await store.all('config')).filter(x=>String(x.id).startsWith('envio-')).map(x=>[x.dia,x.enviadoEm]));
+    for(const k of new Set(rows.filter(a=>a.selado).map(a=>a.diaRef))){const e=envs.get(k),g=e?diffDias(k,dayKey(Date.parse(e))):null;r.envio[g===null?'nao':g<1?'mesmo':g===1?'um':'mais']++}
+    const pn=(await store.all('pendings')).filter(p=>!p.excluida),bx=pn.filter(p=>p.baixa&&no(p.baixa)),cp=bx.filter(p=>p.prazo),ab=pn.filter(pendente),criada=p=>dayKey(Date.parse(p.importadoEm)),vida=bx.filter(p=>p.importadoEm&&criada(p)<=p.baixa).map(p=>diffDias(criada(p),p.baixa));
+    r.pendencias={resolvidas:bx.length,noPrazo:cp.filter(p=>p.baixa<=p.prazo).length,atrasadas:cp.filter(p=>p.baixa>p.prazo).length,semPrazo:bx.length-cp.length,abertas:ab.length,vencidas:ab.filter(p=>p.prazo&&p.prazo<hoje).length,media:vida.length?Math.round(vida.reduce((a,x)=>a+x,0)/vida.length*10)/10:null,lista:bx.sort((x,y)=>x.baixa<y.baixa?-1:1).map(p=>({titulo:p.titulo,prazo:p.prazo||null,baixa:p.baixa,doc:p.docRef||'',ok:p.prazo?p.baixa<=p.prazo:null}))};
+    const docs=new Map();for(const a of rows)for(const x of docsTxt(a))docs.set(x,(docs.get(x)||0)+1);r.documentos=[...docs].sort((x,y)=>y[1]-x[1]);
+    const vista=a=>({id:a.id,dia:a.diaRef,hora:periodo(a),registro:dataHora(a.criadoEm),texto:a.texto,categoria:a.categoria,status:a.status,docs:docsTxt(a).join(', '),comp:complemento(a),min:a.duracao||null,evidencias:a.evidencias,retroativo:!!a.retroativo,retifica:!!a.retificaId,fechado:a.selado,destaque:!!des[a.id],fora:pessoal?foraDoHorario(a,cfg):null});
+    r.linhas=rows.map(vista);r.destaques=r.linhas.filter(a=>a.destaque);
+    // Sugestões: prioridade alta, documento oficial ou mais de uma evidência. Só entram se forem escolhidas.
+    r.sugestoes=rows.filter(a=>!des[a.id]&&a.status==='Concluída'&&(a.prioridade==='Alta'||docsTxt(a).length||a.evidencias>1)).slice(-12).reverse().map(vista);
+    if(pessoal){
+      r.fora=r.linhas.filter(a=>a.fora);const p={dias:0,min:0,incompletos:0};
+      for(let k=de;k<=ate&&k<=hoje;k=somaD(k,1)){const x=await pontoDoDia(k);if(!x)continue;p.dias++;if(x.trabalhado===null)p.incompletos++;else p.min+=x.trabalhado}r.ponto=p.dias?p:null;
+    }
+    // Meses inteiros são comparados com a mesma quantidade de meses inteiros antes deles.
+    const ad=somaD(de,-1),inteiro=de.endsWith('-01')&&ate===ate.slice(0,8)+ultimoDia(ate.slice(0,7)),nm=(+ate.slice(0,4)-+de.slice(0,4))*12+(+ate.slice(5,7)-+de.slice(5,7))+1,ini=new Date(Date.UTC(+de.slice(0,4),+de.slice(5,7)-1-nm,1)).toISOString().slice(0,10),ai=inteiro?ini:somaD(de,-diffDias(de,ate)-1);
+    r.anterior=(await store.all('activities')).filter(a=>a.diaRef>=ai&&a.diaRef<=ad).length;r.anteriorTxt=curto(ai)+' a '+curto(ad);
+    return r;
+  }
+  const horasTxt=m=>Math.floor(m/60)+'h'+String(m%60).padStart(2,'0');
+  function numerosDe(r){
+    return[[r.total,r.total===1?'atividade':'atividades'],[r.total?Math.round(r.status['Concluída']/r.total*100)+'%':'0%','concluídas'],[r.dias.fechados+' de '+r.dias.registro,'dias com registro fechados'],[r.pendencias.resolvidas,'pendências resolvidas'],[r.evidencias,'evidências anexadas'],[r.min?horasTxt(r.min):'sem dado','tempo informado']];
+  }
+  const notaTempo=r=>r.comTempo?'Tempo informado em '+r.comTempo+' de '+r.total+' atividades. O total real é maior ou igual a este.':'Nenhuma atividade do período tem duração informada.';
+  function relatorioPdf(r,op={}){
+    const max=Math.max(1,...r.evolucao.map(x=>x.n)),L=700/Math.max(1,r.evolucao.length),li=(t,f,cab)=>'<table><thead><tr>'+cab.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+(t.map(f).join('')||'<tr><td colspan="'+cab.length+'">Nada no período.</td></tr>')+'</tbody></table>',td=(...c)=>'<tr>'+c.map(x=>'<td>'+x+'</td>').join('')+'</tr>',cm=Math.max(1,...r.categorias.map(c=>c.n));
+    const H=['<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Relatório '+escH(r.titulo)+'</title><style>*{-webkit-print-color-adjust:exact;print-color-adjust:exact}body{font:12px/1.45 Calibri,Arial,sans-serif;color:#10233d;margin:24px;max-width:900px}h1{font-size:24px;margin:0;color:#0c2a52}h2{font-size:16px;margin:22px 0 6px;color:#0c2a52;break-after:avoid}.sub{color:#4c5f77;margin:2px 0 14px}table{border-collapse:collapse;width:100%}th{background:#12498c;color:#fff;text-align:left;padding:5px 6px}td{border-bottom:1px solid #d2dbe6;padding:5px 6px;vertical-align:top}.n{display:grid;grid-template-columns:repeat(3,1fr);gap:10px 18px}.n div{border-top:3px solid #12498c;padding-top:6px}.n b{display:block;font-size:22px;line-height:1.1}.n span{color:#4c5f77}.b{height:12px;background:#12498c}.mut{color:#4c5f77}svg text{font:11px Calibri,Arial,sans-serif;fill:#4c5f77}tr,svg,.n{break-inside:avoid}@media print{@page{margin:13mm}thead{display:table-header-group}body{margin:0}}</style></head><body>'];
+    H.push('<h1>'+(r.pessoal?'Relatório pessoal de trabalhos':'Relatório de trabalhos')+'</h1><p class="sub">'+escH(r.titulo)+(r.nome?', '+escH(r.nome):'')+'</p>');
+    if(r.pessoal)H.push('<p><b>Documento pessoal.</b> Contém batidas, motivos de ausência e atividades fora do horário.</p>');
+    H.push('<div class="n">'+numerosDe(r).map(([v,t])=>'<div><b>'+escH(v)+'</b><span>'+escH(t)+'</span></div>').join('')+'</div><p class="mut">Período anterior, de '+escH(r.anteriorTxt)+': '+r.anterior+' atividades. '+escH(notaTempo(r))+'</p>');
+    if(r.destaques.length)H.push('<h2>Entregas relevantes</h2>'+li(r.destaques,a=>td(escH(brDate(a.dia)),'<b>'+escH(a.texto).replace(/\n/g,'<br>')+'</b>'+(a.comp?'<br>'+escH(a.comp):''),escH(a.categoria),escH(a.docs)),['Dia','Entrega','Categoria','Documento']));
+    H.push('<h2>Evolução '+r.granTxt+'</h2><svg viewBox="0 0 700 170" width="100%" role="img" aria-label="Atividades '+r.granTxt+'">'+r.evolucao.map((x,i)=>{const h=Math.round(x.n/max*120),w=Math.min(60,L*.62),cx=L*i+L/2;return'<rect x="'+(cx-w/2).toFixed(1)+'" y="'+(140-h)+'" width="'+w.toFixed(1)+'" height="'+h+'" fill="#12498c"/><text x="'+cx.toFixed(1)+'" y="'+(134-h)+'" text-anchor="middle">'+x.n+'</text><text x="'+cx.toFixed(1)+'" y="156" text-anchor="middle"'+(r.evolucao.length>14?' style="font-size:8px"':'')+'>'+escH(x.rotulo)+'</text>'}).join('')+'<line x1="0" y1="140.5" x2="700" y2="140.5" stroke="#d2dbe6"/></svg>');
+    H.push(li(r.evolucao,x=>td(escH(x.rotulo),x.n,x.concluidas,x.min?horasTxt(x.min):'',x.evidencias,...(r.antigos.itens?[x.antigos]:[])),['Período','Atividades','Concluídas','Tempo informado','Evidências',...(r.antigos.itens?['Itens de e-mails antigos']:[])]));
+    H.push('<h2>Categorias</h2>'+li(r.categorias,c=>td(escH(c.categoria),'<div class="b" style="width:'+Math.max(2,Math.round(c.n/cm*180))+'px"></div>',c.n,r.total?Math.round(c.n/r.total*100)+'%':'',c.min?horasTxt(c.min):'sem dado'),['Categoria','','Atividades','Parte','Tempo informado']));
+    const P=r.pendencias;H.push('<h2>Pendências</h2><p>'+P.resolvidas+' resolvida(s): '+P.noPrazo+' no prazo, '+P.atrasadas+' depois do prazo e '+P.semPrazo+' sem prazo definido.'+(P.media!==null?' Tempo médio até resolver: '+String(P.media).replace('.',',')+' dia(s).':'')+' Hoje há '+P.abertas+' em aberto'+(P.vencidas?', '+P.vencidas+' vencida(s)':'')+'.</p>');
+    if(P.lista.length)H.push(li(P.lista,p=>td(escH(p.titulo),escH(p.doc),p.prazo?brDate(p.prazo):'sem prazo',brDate(p.baixa),p.ok===null?'':p.ok?'No prazo':'Depois do prazo'),['Pendência','Documento','Prazo','Resolvida em','']));
+    const D=r.dias,au=Object.entries(D.ausencias);H.push('<h2>Dias</h2><p>'+D.registro+' com registro, '+D.fechados+' fechados e '+D.enviados+' com e-mail enviado. '+D.feriados+' feriado(s) em dia de semana.'+(au.length?' Ausências: '+escH(au.map(([m,n])=>m+' ('+n+')').join(', '))+'.':'')+(D.justificados?' '+D.justificados+' sem registro, com justificativa.':'')+(D.semRegistro?' '+D.semRegistro+' dia(s) de trabalho sem registro.':'')+'</p>');
+    if(r.documentos.length)H.push('<h2>Documentos citados</h2><p>'+escH(r.documentos.slice(0,40).map(([x,n])=>x+(n>1?' ('+n+')':'')).join(', '))+(r.documentos.length>40?' e mais '+(r.documentos.length-40):'')+'.</p>');
+    if(r.pessoal){
+      H.push('<h2>Ponto e horário</h2><p>'+(r.ponto?r.ponto.dias+' dia(s) com batidas, '+horasTxt(r.ponto.min)+' trabalhadas'+(r.ponto.incompletos?' e '+r.ponto.incompletos+' dia(s) com batidas incompletas, fora da soma':'')+'.':'Sem batidas do período neste aparelho.')+'</p>');
+      H.push(li(r.fora,a=>td(escH(brDate(a.dia)),escH(a.hora),escH(a.texto),escH(a.fora)),['Dia','Horário','Atividade fora do horário','Situação']));
+    }
+    if(op.lista!==false)H.push('<h2>Atividades</h2>'+li(r.linhas,a=>td(escH(brDate(a.dia)),escH(a.hora),escH(a.texto).replace(/\n/g,'<br>')+(a.comp?'<br><span class="mut">'+escH(a.comp)+'</span>':'')+(a.retroativo?'<br><span class="mut">Registrada depois, em '+escH(a.registro)+'</span>':'')+(a.retifica?'<br><span class="mut">Retificação</span>':''),escH(a.categoria),escH(a.docs),escH(a.status)+(a.fechado?'':', dia aberto')),['Dia','Hora','Atividade','Categoria','Documento','Situação']));
+    if(r.antigos.itens)H.push('<p class="mut">Os e-mails antigos ('+r.antigos.dias+' dia(s), '+r.antigos.itens+' item(ns)) são histórico importado. Não têm fechamento e não entram nos totais.</p>');
+    H.push('<p class="mut">Gerado em '+escH(dataHora(now()))+' pelo Registro de Trabalhos '+VERSAO_APP+'.</p></body></html>');return H.join('');
+  }
+  async function relatorioXlsx(r){
+    const c=(v,s)=>({v,s}),cab=l=>l.map(x=>c(x,E.cab)),ho=m=>m?c(m/1440,E.horas):'',P=r.pendencias,n=r.evolucao.length,k=r.categorias.length;
+    const abas=[{nome:'Resumo',larguras:[50,14],linhas:[[c(r.pessoal?'Relatório pessoal de trabalhos':'Relatório de trabalhos',E.titulo)],[c(r.titulo+(r.nome?', '+r.nome:''),E.obs)],[],cab(['Indicador','Valor']),
+      ['Atividades',r.total],['Concluídas',r.status['Concluída']],['Em andamento',r.status['Em andamento']],['Aguardando',r.status['Aguardando']],['Parte concluída',c(r.total?r.status['Concluída']/r.total:0,E.pct)],['Tempo informado',c(r.min/1440,E.horas)],['Atividades com tempo informado',r.comTempo],['Evidências anexadas',r.evidencias],['Dias com registro',r.dias.registro],['Dias fechados',r.dias.fechados],['Dias com e-mail enviado',r.dias.enviados],['Dias de trabalho sem registro',r.dias.semRegistro],['Registradas depois do dia',r.retroativos],['Retificações',r.retificacoes],['Pendências resolvidas',P.resolvidas],['Resolvidas no prazo',P.noPrazo],['Resolvidas depois do prazo',P.atrasadas],['Pendências em aberto hoje',P.abertas],['Atividades no período anterior ('+r.anteriorTxt+')',r.anterior],...Object.entries(r.dias.ausencias).map(([m,x])=>['Ausência: '+m,x]),...(r.ponto?[['Horas trabalhadas pelas batidas',c(r.ponto.min/1440,E.horas)],['Dias com batidas incompletas',r.ponto.incompletos]]:[]),[],[c(notaTempo(r),E.obs)]]}];
+    const ant=r.antigos.itens?1:0;
+    abas.push({nome:'Evolução',larguras:[20,13,13,17,13,...(ant?[24]:[])],fixo:1,linhas:[cab([r.granCab,'Atividades','Concluídas','Tempo informado','Evidências',...(ant?['Itens de e-mails antigos']:[])]),...r.evolucao.map(x=>[x.rotulo,x.n,x.concluidas,ho(x.min),x.evidencias,...(ant?[x.antigos]:[])])],graficos:n?[{tipo:'col',titulo:'Atividades '+r.granTxt,serie:'Atividades',cat:0,val:1,de:1,ate:n,pos:[7,1,17,20]}]:[]});
+    abas.push({nome:'Categorias',larguras:[34,13,10,17,24],fixo:1,linhas:[cab(['Categoria','Atividades','Parte','Tempo informado','Atividades com tempo','Horas (número)']),...r.categorias.map(x=>[x.categoria,x.n,c(r.total?x.n/r.total:0,E.pct),ho(x.min),x.comTempo,Math.round(x.min/6)/10])],graficos:k?[{tipo:'bar',titulo:'Atividades por categoria',serie:'Atividades',cat:0,val:1,de:1,ate:k,pos:[7,1,17,Math.max(12,k+6)]},...(r.min?[{tipo:'bar',titulo:'Horas informadas por categoria',serie:'Horas',cat:0,val:5,de:1,ate:k,pos:[7,Math.max(12,k+6)+1,17,2*Math.max(12,k+6)+1]}]:[])]:[]});
+    if(r.destaques.length)abas.push({nome:'Entregas',larguras:[12,80,26,22],fixo:1,linhas:[cab(['Dia','Entrega','Categoria','Documento']),...r.destaques.map(a=>[c(a.dia,E.data),c(a.texto,E.quebra),a.categoria,a.docs])]});
+    abas.push({nome:'Pendências',larguras:[70,18,12,14,18],fixo:1,linhas:[cab(['Pendência resolvida','Documento','Prazo','Resolvida em','Situação']),...P.lista.map(p=>[c(p.titulo,E.quebra),p.doc,p.prazo?c(p.prazo,E.data):'',c(p.baixa,E.data),p.ok===null?'Sem prazo':p.ok?'No prazo':'Depois do prazo'])]});
+    const L=['Dia','Hora','Atividade','Categoria','Situação','Documento','Tempo','Complemento','Evidências','Registrada em','Dia fechado',...(r.pessoal?['Fora do horário']:[])];
+    abas.push({nome:'Atividades',larguras:[12,16,80,24,14,20,9,34,11,18,12,20],fixo:1,filtro:'A1:'+letra(L.length-1)+(r.linhas.length+1),linhas:[cab(L),...r.linhas.map(a=>[c(a.dia,E.data),a.hora,c(a.texto,E.quebra),a.categoria,a.status,a.docs,ho(a.min),c(a.comp,E.quebra),a.evidencias,a.registro,a.fechado?'sim':'não',...(r.pessoal?[a.fora||'']:[])])]});
+    return planilha(abas);
+  }
+  async function relatorioPptx(r){
+    const AZ='12498C',MAR='0C2A52',LAR='F07D13',CZ='4C5F77',T=(x,y,w,h,txt,tam,o={})=>({t:'txt',x,y,w,h,txt,tam,...o}),Q=(x,y,w,h,cor)=>({t:'ret',x,y,w,h,cor}),S=[],cort=(t,n)=>t.length>n?t.slice(0,n-1).trimEnd()+'…':t;
+    const base=(tit,its)=>S.push({itens:[T(.7,.5,11.9,.8,tit,30,{neg:1,cor:MAR,nome:'Título'}),...its,T(.7,6.98,9,.3,r.titulo,12,{cor:CZ}),T(11.6,6.98,1,.3,String(S.length+1),12,{cor:CZ,al:'r'})]});
+    S.push({fundo:MAR,itens:[Q(.7,2.55,.12,1.9,LAR),T(1.1,2.45,11,1,r.pessoal?'Relatório pessoal de trabalhos':'Relatório de trabalhos',42,{neg:1,cor:'FFFFFF',nome:'Título'}),T(1.1,3.5,11,.6,r.titulo,24,{cor:'D6E3F3'}),...(r.nome?[T(1.1,4.1,11,.5,r.nome,18,{cor:'D6E3F3'})]:[])]});
+    base(r.total===1?'1 atividade no período':r.total+' atividades no período',[...numerosDe(r).flatMap(([v,t],i)=>{const x=.7+(i%3)*4.05,y=1.75+Math.floor(i/3)*2.2;return[Q(x,y,3.7,.05,AZ),T(x,y+.2,3.7,.85,String(v),40,{neg:1,cor:MAR}),T(x,y+1.05,3.7,.45,t,20,{cor:CZ})]}),T(.7,6.25,11.9,.5,'No período anterior, de '+r.anteriorTxt+': '+r.anterior+' atividades. '+notaTempo(r),14,{cor:CZ})]);
+    const ev=r.evolucao.length>24?r.evolucao.slice(-24):r.evolucao,mx=Math.max(1,...ev.map(x=>x.n)),L=11.9/Math.max(1,ev.length),pico=ev.reduce((a,x)=>x.n>a.n?x:a,ev[0]||{n:0,rotulo:''});
+    if(ev.length>1&&r.total)base('Pico em '+pico.rotulo+', com '+pico.n+' atividades',[...ev.flatMap((x,i)=>{const h=x.n/mx*4,w=Math.min(1,L*.62),cx=.7+L*i+L/2;return[...(x.n?[Q(cx-w/2,6.1-h,w,h,x===pico?LAR:AZ)]:[]),T(cx-L/2,6.1-h-.36,L,.32,String(x.n),16,{neg:1,al:'ctr'}),T(cx-L/2,6.2,L,.5,x.rotulo,ev.length>12?10:14,{cor:CZ,al:'ctr'})]}),Q(.7,6.1,11.9,.02,'D2DBE6')]);
+    const cs=r.categorias.slice(0,8),cm=Math.max(1,...cs.map(x=>x.n)),resto=r.categorias.slice(8).reduce((t,x)=>t+x.n,0);
+    if(cs.length)base(cs[0].categoria+(cs.length>1?' lidera, com ':' reúne ')+Math.round(cs[0].n/r.total*100)+'% das atividades',[...cs.flatMap((x,i)=>{const y=1.65+i*.62;return[T(.7,y,3.7,.42,cort(x.categoria,32),18,{anc:'ctr'}),Q(4.6,y+.04,Math.max(.05,x.n/cm*5.2),.34,i?AZ:LAR),T(4.75+x.n/cm*5.2,y,2.8,.42,x.n+(x.min?', '+horasTxt(x.min)+' informadas':''),16,{neg:1,anc:'ctr'})]}),...(resto?[T(.7,6.55,11.9,.35,'Outras '+(r.categorias.length-8)+' categorias somam '+resto+'.',13,{cor:CZ})]:[])]);
+    for(let i=0;i<r.destaques.length;i+=5)base('Entregas relevantes'+(r.destaques.length>5?' ('+(i/5+1)+' de '+Math.ceil(r.destaques.length/5)+')':''),r.destaques.slice(i,i+5).flatMap((a,j)=>{const y=1.65+j*1.02;return[T(.7,y+.02,1.5,.4,curto(a.dia),18,{neg:1,cor:AZ}),T(2.2,y,10.4,.6,cort(a.texto.replace(/\s+/g,' '),150),18),T(2.2,y+.6,10.4,.3,[a.categoria,a.docs].filter(Boolean).join(', '),14,{cor:CZ})]}));
+    const P=r.pendencias,cp=P.noPrazo+P.atrasadas;if(P.resolvidas||P.abertas)base(cp?Math.round(P.noPrazo/cp*100)+'% das pendências com prazo foram resolvidas em dia':P.resolvidas+' pendências resolvidas',[[P.noPrazo,'no prazo'],[P.atrasadas,'depois do prazo'],[P.semPrazo,'sem prazo definido'],[P.abertas,'em aberto hoje'+(P.vencidas?', '+P.vencidas+' vencidas':'')]].flatMap(([v,t],i)=>[Q(.7+i*3.05,2,2.75,.05,i===1&&v?LAR:AZ),T(.7+i*3.05,2.2,2.75,.9,String(v),44,{neg:1,cor:MAR}),T(.7+i*3.05,3.1,2.75,.8,t,20,{cor:CZ})]).concat(P.media!==null?[T(.7,4.6,11.9,.5,'Tempo médio até resolver: '+String(P.media).replace('.',',')+' dia(s).',18)]:[]));
+    return apresentacao(S);
+  }
+  // ==== E-mails antigos: histórico separado, só para consulta ====
+  async function lerEmailsAntigos(arquivos){
+    const por=new Map(),ign=[];
+    for(const f of arquivos){
+      let l;try{
+        const u=f.bytes;if(u[0]===0xd0&&u[1]===0xcf)l=separarEmails(lerMsg(u));
+        else{const t=new TextDecoder().decode(u.subarray(0,4000));l=separarEmails(/^(received|from|to|subject|mime-version|date|x-[\w-]+|message-id|return-path|content-type|cc|thread-[\w]+):/im.test(t)&&/\.eml$/i.test(f.nome)?lerEml(u):{assunto:'',enviado:null,corpo:new TextDecoder().decode(u)})}
+      }catch(e){ign.push(f.nome+': '+e.message);continue}
+      let n=0;for(const e of l){
+        const a=lerAssunto(e.assunto||'');if(!a)continue;const c=lerCorpoAntigo(e.corpo);if(!c.itens.length)continue;n++;
+        const docs=[...new Set([...e.corpo.matchAll(/\b(RO|DC|POP)\s*(?:n[º°o.]*\s*)?(\d[\d./-]*\d|\d)/gi)].map(m=>m[1].toUpperCase()+' '+m[2]))],x={id:'antigo-'+a.dia,tipo:'antigo',dia:a.dia,jornada:a.jornada,assunto:e.assunto,enviadoEm:e.enviado,itens:c.itens,tarefas:c.tarefas,docs,arquivo:f.nome,...(a.semanaErrada?{conferir:true}:{})},v=por.get(a.dia);
+        // Mesmo dia mais de uma vez: fica o envio mais recente.
+        if(!v||(x.enviadoEm||'')>(v.enviadoEm||''))por.set(a.dia,{...x,...(v?{repetido:true}:{})});else v.repetido=true;
+      }
+      if(!n)ign.push(f.nome+': nenhum e-mail com o assunto "Trabalhos Realizados" e data');
+    }
+    return{dias:[...por.values()].sort((a,b)=>a.dia<b.dia?-1:1),ignorados:ign};
+  }
+  async function importarAntigos(dias){
+    const tem=new Map((await store.all('documents')).map(x=>[x.id,x])),c={novos:0,trocados:0,iguais:0},ops=[];
+    for(const x of dias){const v=tem.get(x.id);if(v&&canon({...v,arquivo:0})===canon({...x,arquivo:0})){c.iguais++;continue}if(v&&(v.enviadoEm||'')>(x.enviadoEm||'')){c.iguais++;continue}c[v?'trocados':'novos']++;ops.push(['documents',x])}
+    if(ops.length){await store.lote(ops);await log('antigos.importar',{...c});await flush()}return c;
+  }
+  const antigos=async()=>(await store.all('documents')).filter(x=>x.tipo==='antigo').sort((a,b)=>a.dia<b.dia?1:-1);
+  async function apagarAntigos(){const l=await antigos();await store.lote(l.map(x=>['documents',null,x.id]));await log('antigos.apagar',{total:l.length});await flush();return l.length}
   const versoes=async id=>((await store.get('config','versoes-'+id))||{lista:[]}).lista;
   return{store,log,audit,configurarProtecao,travaInfo,conferirPin,trocarPin,ajustarTrava,removerProtecao,temCifra,ehCifrado,lacrar,abrirTexto,backupNaPasta,backupSemanal,guarda,aparelho,ativarSync,desativarSync,trocarPrincipal,pacote,mesclar,conflitos,resolverConflito,sobras,resolverSobra,outrosAparelhos,criarPendencia,editarPendencia,moverPendencia,excluirPendencia,saidaTarefas,confirmarSaida,paraEnviar,pedidosTarefas,proximaData,resumoDen,eml,importarPonto,gravarPonto,pontoDoDia,pontoInfo,foraDoHorario,durTxt,getConfig,setConfig,AUS,feriado,motivoPublico,planoFechamento,fecharAte,prazoDesfazer,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,versoes,FORMATOS,tipoDe,tamTxt,miniatura,guardarMiniatura,conteudo,editarLegenda,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
-    anexar,removerEv,evDe,iniciar,useDir,setDir,flush,status,verificarPasta,restaurar,exportarTudo,importarTudo,vazio,painel,painelHtml,migrarEvidencias,diagnosticarPasta,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,ultimoBackup,buscarTudo,envioDoDia,importarPendencias,pendencias,pendenciasTodas,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,registroDoDia,emailDoDia,dossie,diasAbertos,itensDoDia,ultimoSelado,atividadesDiaAnterior,verificarSelos,buscar,indicadores,exportarCsv,relatorioHtml,auditoria,getRascunho,salvarRascunho,limparRascunho,resumoSelo,copiarDiaAnterior,documentosAbertos,vincularPendencia,...seguro};
+    anexar,removerEv,evDe,iniciar,useDir,setDir,flush,status,verificarPasta,restaurar,exportarTudo,importarTudo,vazio,migrarEvidencias,diagnosticarPasta,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,ultimoBackup,buscarTudo,envioDoDia,importarPendencias,pendencias,pendenciasTodas,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,registroDoDia,emailDoDia,dossie,diasAbertos,itensDoDia,ultimoSelado,atividadesDiaAnterior,verificarSelos,buscar,exportarCsv,relatorioPdf,relatorio,relatorioXlsx,relatorioPptx,periodoDe,vizinho,destacar,destaques,numerosDe,horasTxt,lerEmailsAntigos,importarAntigos,antigos,apagarAntigos,auditoria,getRascunho,salvarRascunho,limparRascunho,resumoSelo,copiarDiaAnterior,documentosAbertos,vincularPendencia,...seguro};
 }
-return{sha256,canon,dayKey,weekday,brDate,sealOf,verifyChain,auditEntry,verifyAudit,memStore,idbStore,makeApp,DEF,VERSAO_APP};
+return{lerMsg,lerEml,separarEmails,lerAssunto,lerCorpoAntigo,sha256,canon,dayKey,weekday,brDate,sealOf,verifyChain,auditEntry,verifyAudit,memStore,idbStore,makeApp,DEF,VERSAO_APP};
 })();

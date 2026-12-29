@@ -1,5 +1,13 @@
 # Histórico de versões
 
+## 2.0.0 (2026-12-28)
+- Relatório por semana, mês, semestre, ano ou período livre, em uma tela só, no lugar de Painel e Relatório mensal.
+- Saídas em PDF, Excel com gráficos nativos, slides (.pptx) e CSV. Tudo é gerado no próprio aparelho.
+- Entregas relevantes escolhidas por você, com sugestões. A marca não altera dias fechados.
+- Evolução por dia, semana ou mês, tempo informado por categoria e pendências resolvidas no prazo.
+- Relatório pessoal separado, com batidas, motivo real das ausências e atividades fora do horário.
+- E-mails antigos (.msg, .eml ou texto) como histórico de consulta, sem se misturar aos registros. Uma conversa inteira em um arquivo é separada por dia.
+
 ## 1.13.0 (2026-12-28)
 - PIN ao abrir e depois de um tempo sem uso, com código de recuperação e espera após cinco erros.
 - Senha do backup: textos da pasta e arquivos saem cifrados (AES-256). Backup leve a cada fechamento e completo por semana.
