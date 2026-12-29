@@ -331,7 +331,7 @@ const diaSem=k=>new Date(k+'T12:00:00Z').getUTCDay();
 // Janela de 7 dias que termina no máximo hoje; só anda quando o dia escolhido sai dela.
 let semFim=null;
 const janela=(k,h)=>{if(!semFim||semFim>h||k>semFim||k<somaDias(semFim,-6))semFim=somaDias(k,3)>h?h:somaDias(k,3);return somaDias(semFim,-6)};
-const SIT={enviado:'enviado',fechado:'fechado',aberto:'aberto',ausente:'ausente',vazio:'sem registro',previsto:'previsto',futuro:''};
+const SIT={enviado:'enviado',fechado:'fechado',aberto:'aberto',ausente:'ausente',vazio:'sem registro',previsto:'previsto',dispensado:'sem e-mail',futuro:''};
 const ST={'Concluída':'','Em andamento':' and','Aguardando':' agu'};
 const cartaoDia=(s,hoje,curto)=>{
   const extra=[s.sit==='ausente'||s.sit==='previsto'?(s.sit==='previsto'?'previsto: ':'')+s.motivo+(s.corrigida?', corrigida':''):s.sit==='vazio'&&!s.util?'':SIT[s.sit]+(s.atraso?', atrasado':''),s.feriado&&'feriado: '+s.feriado,s.justificativa&&'justificado: '+s.justificativa.texto,s.parcial&&'ausência parcial'].filter(Boolean).join(', ');
@@ -414,7 +414,7 @@ V.hoje=async m=>{
   const lst=await app.emOrdem(dia),sealed=!!await store.get('days',dia),s=app.status(),comForm=!sealed||!!a0;
   const todasEv=await store.all('evidences'),evm={};for(const a of lst)evm[a.id]=todasEv.filter(e=>e.atividade===a.id).sort((x,y)=>x.criadoEm<y.criadoEm?-1:1);
   const retBy={};(await store.all('activities')).forEach(x=>{if(x.retificaId)retBy[x.retificaId]=x.id});
-  const ausDia=await store.get('config','ausencia-'+dia),anuladaDia=await store.get('config','ausencia-anulada-'+dia),envio=await store.get('config','envio-'+dia);
+  const ausDia=await store.get('config','ausencia-'+dia),anuladaDia=await store.get('config','ausencia-anulada-'+dia),envio=await store.get('config','envio-'+dia),dispensado=(await app.registroDoDia(dia)).dispensado;
   const ub=await app.ultimoBackup(),diasB=ub?(Date.now()-Date.parse(ub))/864e5:null,docsAb=await app.documentosAbertos(),pend=await app.pendencias(),atras=await app.diasPendentes();
   await lerPonto();await ligarTarefas();const ponto=await app.pontoDoDia(dia);
   const parc=await store.get('config','parcial-'+dia),prazo=sealed?await app.prazoDesfazer(dia):null,fer=app.feriado(dia),prevista=!lst.length&&!sealed&&!ausDia?(cfg.agenda||{})[dia]:null;
@@ -429,6 +429,7 @@ V.hoje=async m=>{
   else if(fer&&!lst.length&&!sealed&&!ausDia)al('',(dia===hoje?'Hoje é feriado: ':'Feriado: ')+'<b>'+esc(fer)+'</b>.','<button class="b sec" id="bfer">Marcar feriado</button>');
   if(dia===hoje&&!sealed&&!secund&&lst.length&&perto(jor))al('wa','O expediente termina às '+f2(faixa(jor)[1])+'. Feche o dia e envie o e-mail.');
   if(atras.abertos.length)al('wa',(atras.abertos.length===1?'Falta fechar o dia ':'Falta fechar '+atras.abertos.length+' dias, a começar por ')+RT.brDate(atras.abertos[0])+'.',atras.abertos[0]!==dia?`<button class="b sec" data-abrir="${atras.abertos[0]}">Abrir esse dia</button>`:'');
+  if(atras.naoEnviados.length)al('wa',(atras.naoEnviados.length===1?'Falta enviar o e-mail de ':'Falta enviar o e-mail de '+atras.naoEnviados.length+' dias, a começar por ')+RT.brDate(atras.naoEnviados[0])+'.',`<button class="b sec" data-env="${atras.naoEnviados[0]}">Abrir esse e-mail</button>`);
   if(dia===hoje){const nv=venc.length,nh=pend.filter(p=>p.prazo===hoje).length;if(nv||nh)al(nv?'wa':'',(nv?(nv===1?'1 pendência vencida':nv+' pendências vencidas'):'')+(nv&&nh?' e ':'')+(nh?(nh===1?'1 vence hoje':nh+' vencem hoje'):'')+'.','<button class="b sec" data-ir="pend">Ver pendências</button>')}
   if(decidir)al('wa',decidir+' item(ns) de outro aparelho esperam sua decisão.','<button class="b sec" data-ir="apar">Decidir</button>');
   if(precisaAutorizar)al('wa','A pasta de backup precisa ser autorizada neste computador.','<button class="b" id="bauth">Autorizar pasta</button>');
@@ -441,8 +442,8 @@ V.hoje=async m=>{
   // Alguém digitou enquanto a tela era montada: monta de novo com o texto. Daqui até o desenho não há espera.
   if(rascPend||(edit&&editBuf!==buf0)){if(++voltasHoje<6)return V.hoje(m);Object.assign(v,edit?editBuf.d:rascPend.d)}
   voltasHoje=0;const ctx=dia+'|'+edit,at=document.activeElement,foco=ctx===ctxHoje&&at&&at.id&&m.contains(at)?[at.id,at.selectionStart,at.selectionEnd]:null;ctxHoje=ctx;
-  m.innerHTML=`<section class="patio">${ARTE}<div class="p-topo"><div><h2>${RT.weekday(dia)}, ${+dd} de ${MES[mm-1]}</h2><p><span class="situ${sealed?' fechado':''}">${ausDia&&!lst.length?'Ausência: '+esc(ausDia.motivo)+(anuladaDia?' (corrigida)':''):envio?'Fechado e enviado':sealed?'Fechado, falta enviar':dia===hoje?'Dia aberto':'Dia passado, ainda aberto'}</span>${jor?'Jornada '+esc(jor.replace('x',' às ')):'Sem jornada neste dia'}${fer?', feriado: '+esc(fer):''}${ponto?'<br>Ponto: '+ponto.batidas.map(b=>`<span title="${b.nome}">${b.hora}</span>`).join(', ')+(ponto.trabalhado!==null?' ('+app.durTxt(ponto.trabalhado)+')':''):''}</p></div>
-  <div class="p-acoes">${sealed?`<button class="b pri" data-ir="email">${envio?'Ver e-mail':'Preparar e-mail'}</button>${prazo?`<button class="b sec" id="bdes">Desfazer fechamento (até ${hm(prazo.fim)})</button>`:''}`:(secund?'':'<button class="b pri" id="bsel">Fechar o dia</button>')+'<button class="b sec" id="bcp">Copiar do dia anterior</button>'}<details class="mais"><summary class="b sec">Mais</summary><div class="lista-mais"><button id="bem">E-mail e dossiê deste dia</button>${!lst.length&&!sealed&&!ausDia?'<button id="bau">Marcar ausência</button>':''}${!lst.length&&!sealed&&ausDia?'<button id="bauRem">Remover ausência</button>':''}${ausDia&&sealed&&!anuladaDia?'<button id="bcorr">Corrigir ausência</button>':''}${!sealed&&!ausDia?`<button id="bpar">${parc?'Retirar ausência parcial':'Ausência parcial, com atividades'}</button><button id="bjor">Ajustar a jornada deste dia</button>`:''}<button id="bjson">Baixar registro do dia (JSON)</button><button id="bcar">Carregar registro de um dia (JSON)</button></div></details></div></div>
+  m.innerHTML=`<section class="patio">${ARTE}<div class="p-topo"><div><h2>${RT.weekday(dia)}, ${+dd} de ${MES[mm-1]}</h2><p><span class="situ${sealed?' fechado':''}">${ausDia&&!lst.length?'Ausência: '+esc(ausDia.motivo)+(anuladaDia?' (corrigida)':''):envio?'Fechado e enviado':dispensado?'Fechado, sem e-mail':sealed?'Fechado, falta enviar':dia===hoje?'Dia aberto':'Dia passado, ainda aberto'}</span>${jor?'Jornada '+esc(jor.replace('x',' às ')):'Sem jornada neste dia'}${fer?', feriado: '+esc(fer):''}${ponto?'<br>Ponto: '+ponto.batidas.map(b=>`<span title="${b.nome}">${b.hora}</span>`).join(', ')+(ponto.trabalhado!==null?' ('+app.durTxt(ponto.trabalhado)+')':''):''}</p></div>
+  <div class="p-acoes">${sealed?`<button class="b ${dispensado||ausDia&&!lst.length?'sec':'pri'}" data-ir="email">${envio||dispensado||ausDia&&!lst.length?'Ver e-mail':'Preparar e-mail'}</button>${prazo?`<button class="b sec" id="bdes">Desfazer fechamento (até ${hm(prazo.fim)})</button>`:''}`:(secund?'':'<button class="b pri" id="bsel">Fechar o dia</button>')+'<button class="b sec" id="bcp">Copiar do dia anterior</button>'}<details class="mais"><summary class="b sec">Mais</summary><div class="lista-mais"><button id="bem">E-mail e dossiê deste dia</button>${!lst.length&&!sealed&&!ausDia?'<button id="bau">Marcar ausência</button>':''}${!lst.length&&!sealed&&ausDia?'<button id="bauRem">Remover ausência</button>':''}${ausDia&&sealed&&!anuladaDia?'<button id="bcorr">Corrigir ausência</button>':''}${!sealed&&!ausDia?`<button id="bpar">${parc?'Retirar ausência parcial':'Ausência parcial, com atividades'}</button><button id="bjor">Ajustar a jornada deste dia</button>`:''}<button id="bjson">Baixar registro do dia (JSON)</button><button id="bcar">Carregar registro de um dia (JSON)</button></div></details></div></div>
   ${patio(lst,jor,dia===hoje,parc)}</section><input type="file" id="fdia" accept=".json,application/json" aria-label="Arquivo do registro do dia" hidden>
   <div class="semana"><button class="redondo" id="sAnt" aria-label="7 dias antes">${ic('esq')}</button><div class="dias">${sem.map(x=>cartaoDia(x,hoje,true)).join('')}</div><button class="redondo" id="sProx" aria-label="7 dias depois"${semFim>=hoje?' disabled':''}>${ic('dir')}</button></div>
   ${AL.length?'<ul class="alertas">'+AL.join('')+'</ul>':''}${copiaSel?painelCopia(copiaSel):''}
@@ -467,6 +468,7 @@ V.hoje=async m=>{
   <input type="file" id="fi" aria-label="Evidências" accept="${ACEITA}" multiple hidden>`;
   if(foco){const x=$('#'+foco[0]);if(x){x.focus({preventScroll:true});try{if(foco[1]!=null)x.setSelectionRange(foco[1],foco[2])}catch(e){}}}
   pintarMinis(lst.flatMap(a=>evm[a.id])).catch(()=>{});pintarFila();
+  m.querySelectorAll('[data-env]').forEach(b=>b.onclick=async()=>{await gravarRascunho();dia=b.dataset.env;largarEdicao();go('email')});
   m.querySelectorAll('[data-abrir]').forEach(b=>b.onclick=async()=>{await gravarRascunho();dia=b.dataset.abrir;largarEdicao();re('hoje')});
   const err=e=>{if($('#hm'))$('#hm').textContent=e.message;avisar(e.message,true)},done=()=>{largarEdicao();return re('hoje')};
   ligarPatio(m);
@@ -702,7 +704,7 @@ V.email=async m=>{
   if(r.sealed){try{corpo=await app.emailDoDia(k,op)}catch(e){erro=e.message}}
   const pt=await app.pontoDoDia(k),dt=iso=>new Date(iso).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}),falta=[!cfg.nome&&'seu nome',!cfg.para.length&&'os destinatários'].filter(Boolean),peso=corpo?corpo.evidencias.filter(e=>op.anexos.includes(e.id)).reduce((t,e)=>t+e.tamanho*1.37,0):0;
   m.innerHTML=`<h2>E-mail e dossiês</h2>
-  <section class="card env-topo"><label for="ed">Dia</label><input type="date" id="ed" value="${k}" max="${hoje}"><div>${r.sealed?`<b class="ok">Dia fechado</b> em ${esc(dt(r.sealed.at))}`:'<b class="wa">Dia aberto.</b> O e-mail é gerado depois do fechamento.'}${r.envio?`<br>Enviado em ${esc(dt(r.envio.enviadoEm))}${r.envio.anexos&&r.envio.anexos.length?', com '+r.envio.anexos.length+' anexo(s)':''}`:''}</div>${r.sealed?'':'<button id="es" class="b pri">Fechar o dia</button>'}<p id="em" class="bad" role="alert"></p></section>
+  <section class="card env-topo"><label for="ed">Dia</label><input type="date" id="ed" value="${k}" max="${hoje}"><div>${r.sealed?`<b class="ok">Dia fechado</b> em ${esc(dt(r.sealed.at))}`:'<b class="wa">Dia aberto.</b> O e-mail é gerado depois do fechamento.'}${r.envio?`<br>Enviado em ${esc(dt(r.envio.enviadoEm))}${r.envio.anexos&&r.envio.anexos.length?', com '+r.envio.anexos.length+' anexo(s)':''}`:''}${r.dispensado?`<br>E-mail dispensado em ${esc(dt(r.dispensado.em))}.`:''}</div>${r.sealed?'':'<button id="es" class="b pri">Fechar o dia</button>'}<p id="em" class="bad" role="alert"></p></section>
   ${corpo&&falta.length?'<div class="card wa">Preencha '+falta.join(' e ')+' em Ajustes, Configurações, antes de enviar.</div>':''}
   ${corpo?`<div class="env"><section class="card"><h3 class="tit">Este envio</h3>
     <fieldset><legend>Formato</legend>${FMT.map(([v,n])=>`<label class="op"><input type="radio" name="fmt" value="${v}"${op.formato===v?' checked':''}> ${n}</label>`).join('')}</fieldset>
@@ -711,7 +713,7 @@ V.email=async m=>{
     <h3 class="tit" style="margin-top:16px">Levar para o Outlook</h3>
     <div class="env-ac"><button id="bEml" class="b pri">Baixar e-mail pronto (.eml)</button><button id="cc2" class="b sec">Copiar corpo</button><button id="ca2" class="b sec">Copiar assunto</button>${op.anexos.length?`<button id="bAn" class="b sec">Baixar ${op.anexos.length===1?'o anexo':'os '+op.anexos.length+' anexos'}</button>`:''}</div>
     <p id="cm2" class="mut" role="status">O arquivo .eml leva destinatários, assunto, corpo, miniaturas e anexos. Ao copiar, anexos e miniaturas não vão junto.</p>
-    ${r.envio?'':'<button id="ee" class="b sec">Marcar como enviado</button>'}</section>
+    ${r.envio?'':'<button id="ee" class="b sec">Marcar como enviado</button>'+(r.dispensado?'<button id="eexig" class="b sec">Voltar a exigir o envio</button>':'<button id="edisp" class="b sec">Não vou enviar e-mail deste dia</button>')}</section>
   <section class="card env-pre"><dl><dt>Para</dt><dd>${esc(corpo.para.join('; '))||'não informado'}</dd><dt>Cc</dt><dd>${esc(corpo.cc.join('; '))||'ninguém'}</dd><dt>Assunto</dt><dd id="as">${esc(corpo.assunto)}</dd></dl><div class="folha" id="previa" tabindex="0" aria-label="Prévia do e-mail">${corpo.html}</div><details><summary>Ver como texto puro</summary><textarea readonly id="cb" aria-label="Corpo em texto puro" rows="16">${esc(corpo.texto)}</textarea></details></section></div>
   <section class="card"><h3 class="tit">Dossiês do dia</h3><div class="doss"><div><b>Para a SSP</b><p class="mut">Atividades, evidências com imagens e códigos de conferência. Sem batidas de ponto.</p><button id="ed2" class="b sec">Gerar dossiê da SSP</button></div><div><b>Pessoal</b><p class="mut">${pt?'Inclui as batidas ('+pt.batidas.map(b=>b.hora).join(', ')+')':'Sem batidas deste dia: traga-as em Ajustes, Backup'}, atividades fora do horário e motivo real das ausências. Guarde com você.</p><button id="ed3" class="b sec">Gerar dossiê pessoal</button></div></div><p class="mut">Na janela que abrir, escolha Salvar como PDF.</p></section>`:(erro?`<p class="bad">${esc(erro)}</p>`:'')}`;
   const say=t=>$('#em').textContent=t,falha=e=>{say('Falha: '+e.message);avisar(e.message,true)},redo=()=>re('email');
@@ -731,6 +733,8 @@ V.email=async m=>{
   const doss=p=>async()=>{try{await imprimir((p?'dossie-pessoal-':'dossie-')+k,av=>app.dossie(k,(e,b)=>imagensDossie(e,b,av),p))}catch(e){falha(e)}};
   acao($('#ed2'),doss(false));acao($('#ed3'),doss(true));
   acao($('#bEml'),async()=>{try{const x=await app.eml(k,op);await baixarArquivo(x.nome,x.partes,'message/rfc822');$('#cm2').textContent='Arquivo '+x.nome+' baixado ('+app.tamTxt(x.tamanho)+'). Abra no Outlook, confira e envie. Depois, marque como enviado aqui.'}catch(e){falha(e)}});
+  if($('#edisp'))acao($('#edisp'),async()=>{try{await app.dispensarEnvio(k);await re('email')}catch(e){falha(e)}});
+  if($('#eexig'))acao($('#eexig'),async()=>{try{await app.dispensarEnvio(k,false);await re('email')}catch(e){falha(e)}});
   acao($('#bAn'),async()=>{try{for(const e of corpo.evidencias.filter(e=>op.anexos.includes(e.id))){const b=await app.conteudo(e.id);if(!b)throw new Error('Conteúdo de '+e.arquivo+' indisponível neste aparelho.');await baixarArquivo(e.arquivo,b,e.tipo||'application/octet-stream')}}catch(e){falha(e)}});
   acao($('#ca2'),async()=>{try{await navigator.clipboard.writeText(corpo.assunto);$('#cm2').textContent='Assunto copiado.'}catch(e){falha(e)}});
   acao($('#cc2'),async()=>{try{await navigator.clipboard.write([new ClipboardItem({'text/html':new Blob([corpo.semMini],{type:'text/html'}),'text/plain':new Blob([corpo.texto],{type:'text/plain'})})]);$('#cm2').textContent='Corpo copiado. Cole no Outlook'+(op.anexos.length?' e anexe os arquivos escolhidos':'')+'.'}catch(e){say('Falha na cópia formatada: '+e.name+'. Copie pelo texto puro.')}});
@@ -758,14 +762,15 @@ V.cal=async m=>{
   // Junta dias previstos do mesmo motivo quando não há mais de 4 dias entre eles.
   const prev=[];for(const k of Object.keys(cfg.agenda||{}).sort()){const u=prev[prev.length-1],mt=cfg.agenda[k];if(u&&u.m===mt&&k<=somaDias(u.d[u.d.length-1],4))u.d.push(k);else prev.push({m:mt,d:[k]})}
   const anda=n=>{const d=new Date(Date.UTC(a,b-1+n,1));calMes=d.toISOString().slice(0,7);re('cal')};
-  const lista=(t,ks)=>ks.length?`<section class="card"><h3 class="tit">${t}</h3><div class="row">${ks.slice(-30).map(k=>`<button class="sec dia-l" data-ab="${k}">${RT.brDate(k)}</button>`).join('')}</div></section>`:'';
+  const lista=(t,ks)=>ks.length?`<section class="card"><h3 class="tit">${t}</h3><div class="row">${ks.slice(0,30).map(k=>`<button class="sec dia-l" data-ab="${k}">${RT.brDate(k)}</button>`).join('')}</div>${ks.length>30?`<p class="mut">Mais ${ks.length-30} depois destes.</p>`:''}${t.startsWith('Fechados')?'<button class="b sec" id="cdisp">Não enviar e-mail destes dias</button>':''}</section>`:'';
   m.innerHTML=`<div class="nav-mes"><button class="redondo" id="mAnt" aria-label="Mês anterior">${ic('esq')}</button><h2>${MES[b-1][0].toUpperCase()+MES[b-1].slice(1)} de ${a}</h2><button class="redondo" id="mProx" aria-label="Próximo mês">${ic('dir')}</button>${mes!==hoje.slice(0,7)?'<button class="b sec" id="mHoje">Mês atual</button>':''}<button class="b" id="mPer">Marcar férias ou ausência</button></div>
+  ${lista('Dias por fechar',atr.abertos)}${lista('Fechados sem envio marcado',atr.naoEnviados)}
   <div class="mes">${['seg','ter','qua','qui','sex','sáb','dom'].map(x=>`<div class="cab">${x}</div>`).join('')}${'<div></div>'.repeat((diaSem(pri)+6)%7)}${l.map(x=>cartaoDia(x,hoje,false)).join('')}</div>
   <div class="kpis" style="margin-top:16px"><div class="kpi"><b>${c('enviado')}</b><span>enviados</span></div><div class="kpi"><b>${c('fechado')}</b><span>fechados, sem envio</span></div><div class="kpi"><b>${c('aberto')}</b><span>abertos</span></div><div class="kpi"><b>${c('ausente')}</b><span>ausências</span></div><div class="kpi"><b>${falta}</b><span>dias úteis sem registro</span></div></div>
   ${falta?`<section class="card"><h3 class="tit">Dias de trabalho sem registro</h3><p class="mut">Justifique cada um. A justificativa fica com data e não altera dias fechados.</p>${vazios.map(x=>`<div class="rot"><span>${RT.brDate(x.dia)}, ${RT.weekday(x.dia).toLowerCase()}</span><span class="acoes"><button data-ju="${x.dia}">Justificar</button></span></div>`).join('')}</section>`:''}${l.some(x=>x.justificativa)?`<section class="card"><h3 class="tit">Justificados</h3>${l.filter(x=>x.justificativa).map(x=>`<div class="doc-l"><b>${RT.brDate(x.dia)}</b> ${esc(x.justificativa.texto)} <span class="mut">escrita em ${esc(dh(x.justificativa.em))}</span></div>`).join('')}</section>`:''}
-  ${prev.length?`<section class="card"><h3 class="tit">Ausências previstas</h3>${prev.map((p,i)=>`<div class="rot"><span><b>${esc(p.m)}</b><br><span class="mut">${p.d.length>1?RT.brDate(p.d[0])+' a '+RT.brDate(p.d[p.d.length-1])+', '+p.d.length+' dias':RT.brDate(p.d[0])}</span></span><span class="acoes"><button data-rp="${i}">Retirar</button></span></div>`).join('')}</section>`:''}
-  ${lista('Dias por fechar',atr.abertos)}${lista('Fechados sem envio marcado',atr.naoEnviados)}`;
+  ${prev.length?`<section class="card"><h3 class="tit">Ausências previstas</h3>${prev.map((p,i)=>`<div class="rot"><span><b>${esc(p.m)}</b><br><span class="mut">${p.d.length>1?RT.brDate(p.d[0])+' a '+RT.brDate(p.d[p.d.length-1])+', '+p.d.length+' dias':RT.brDate(p.d[0])}</span></span><span class="acoes"><button data-rp="${i}">Retirar</button></span></div>`).join('')}</section>`:''}`;
   acao($('#mPer'),marcarPeriodo);
+  if($('#cdisp'))acao($('#cdisp'),async()=>{const ks=atr.naoEnviados;if(!await perguntar({titulo:'Dispensar o e-mail de '+ks.length+' dia(s)?',texto:'De '+RT.brDate(ks[0])+' a '+RT.brDate(ks[ks.length-1])+'. Eles saem das pendências e continuam fechados, sem serem marcados como enviados. Dá para voltar atrás em cada dia.',ok:'Dispensar'}))return;for(const k of ks)await app.dispensarEnvio(k);await re('cal')});
   m.querySelectorAll('[data-ju]').forEach(x=>acao(x,async()=>{const v=await perguntar({titulo:'Justificar '+RT.brDate(x.dataset.ju),ok:'Salvar',campos:[{id:'t',rotulo:'Por que não há registro neste dia',obrigatorio:true}]});if(!v)return;await app.justificar(x.dataset.ju,v.t);cfg=await app.getConfig();await re('cal')}));
   m.querySelectorAll('[data-rp]').forEach(x=>acao(x,async()=>{const p=prev[+x.dataset.rp];if(!await perguntar({titulo:'Retirar a previsão de '+p.m+'?',texto:p.d.length+' dia(s) voltam a ficar livres.',ok:'Retirar'}))return;await app.retirarPrevisao(p.d);cfg=await app.getConfig();await re('cal')}));
   $('#mAnt').onclick=()=>anda(-1);$('#mProx').onclick=()=>anda(1);if($('#mHoje'))$('#mHoje').onclick=()=>{calMes=hoje.slice(0,7);re('cal')};
@@ -1087,11 +1092,11 @@ function marcarNav(id){
 // Uma tela por vez: a troca seguinte espera a atual terminar, e só a última pedida é desenhada.
 let atual='',vez=0,filaTelas=Promise.resolve();
 function go(id){
-  const minha=++vez;atual=id;
+  const minha=++vez,outra=id!==atual;atual=id;
   marcarNav(id);
   return filaTelas=filaTelas.then(async()=>{
     if(minha!==vez)return;
-    try{await gravarRascunho();await V[id](main);resumirDen();trocar().catch(()=>{})}
+    try{await gravarRascunho();await V[id](main);if(outra)scrollTo(0,0);resumirDen();trocar().catch(()=>{})}
     catch(e){main.innerHTML='<div class="card"><b class="bad">Erro ao abrir esta tela.</b><p>'+esc(e.message)+'</p><p class="mut">Recarregue a página. Se o problema continuar, me envie esta mensagem.</p></div>'}
   });
 }

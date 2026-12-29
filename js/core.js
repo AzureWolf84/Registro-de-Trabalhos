@@ -263,7 +263,7 @@ function lerCorpoAntigo(c){
   return{itens,tarefas};
 }
 
-const VERSAO_APP='2.1.2';
+const VERSAO_APP='2.1.3';
 const DEF={id:'main',nome:'',
   para:[],
   cc:[],
@@ -852,7 +852,10 @@ function makeApp(store,now=()=>Date.now()){
     const antes=await store.get('config','ausencia-'+k);
     await store.put('config',{id:'ausencia-'+k,dia:k,motivo});
     let seal;
-    try{seal=await selar(k)}catch(e){
+    try{
+      const antes2=(await planoFechamento(k)).dias.filter(d=>d.dia<k);
+      if(antes2.length&&antes2.every(d=>!d.atividades)){await fecharAte(k);seal=(await store.get('days',k)).seal}else seal=await selar(k);
+    }catch(e){
       // A marcação e a selagem valem juntas: se o dia não pôde ser selado, a marcação é desfeita.
       if(!await store.get('days',k)){if(antes)await store.put('config',antes);else await store.del('config','ausencia-'+k)}
       throw e;
@@ -868,6 +871,12 @@ function makeApp(store,now=()=>Date.now()){
     await store.put('config',{id:'envio-'+k,dia:k,enviadoEm:new Date(now()).toISOString(),...(o?{formato:o.formato,texto:o.texto,anexos:o.evidencias.filter(e=>an.has(e.id)).map(e=>e.arquivo)}:{})});
     await log('dia.enviado',{dia:k});await mark(k);
   }
+  async function dispensarEnvio(k,sim=true){
+    const d=await store.get('days',k);if(!d)throw new Error('Feche o dia antes.');
+    if(sim&&await store.get('config','envio-'+k))throw new Error('O e-mail deste dia já está marcado como enviado.');
+    await store.put('config',{id:'semenvio-'+k,dia:k,selo:sim?d.seal:null,em:new Date(now()).toISOString()});
+    await log('dia.semenvio',{dia:k,dispensado:!!sim});await mark(k);
+  }
   async function registroDoDia(k){
     const sealed=await store.get('days',k);
     const acts=await listar(k);
@@ -875,7 +884,8 @@ function makeApp(store,now=()=>Date.now()){
     const aus=(await store.get('config','ausencia-'+k))||null;
     const envio=(await store.get('config','envio-'+k))||null;
     const bai=(await store.all('pendings')).filter(p=>p.baixa===k);
-    return{dia:k,sealed:sealed||null,acts,ev,aus,envio,bai,cfg:await getConfig()};
+    const sd=await store.get('config','semenvio-'+k),dispensado=sealed&&!envio&&sd&&sd.selo===sealed.seal?sd:null;
+    return{dia:k,sealed:sealed||null,acts,ev,aus,envio,dispensado,bai,cfg:await getConfig()};
   }
   // "08:12" ou "08:12 às 08:40", quando há duração.
   function periodo(a){
@@ -1256,7 +1266,7 @@ function makeApp(store,now=()=>Date.now()){
     for(const s of selos)if(!s||!isDia(s.day)||s.id!==s.day||!Array.isArray(s.items)||typeof s.seal!=='string')falha('Selo inválido no arquivo.');
     for(const p of pendencias)if(!p||typeof p.id!=='string'||typeof p.titulo!=='string'||(p.prazo&&!isDia(p.prazo))||(p.baixa&&!isDia(p.baixa))||!PSTAT.includes(p.status))falha('Pendência inválida no arquivo.');
     for(const e of auditoria)if(!e||typeof e.id!=='string'||!Number.isInteger(e.n)||typeof e.type!=='string'||typeof e.at!=='string'||typeof e.hash!=='string')falha('Evento de auditoria inválido no arquivo.');
-    for(const x of extras)if(!x||!/^((ausencia|ausencia-anulada|envio|retrato|parcial)-\d{4}-\d{2}-\d{2}|versoes-A\d{6,})$/.test(x.id))falha('Marcação de dia inválida no arquivo.');
+    for(const x of extras)if(!x||!/^((ausencia|ausencia-anulada|envio|semenvio|retrato|parcial)-\d{4}-\d{2}-\d{2}|versoes-A\d{6,})$/.test(x.id))falha('Marcação de dia inválida no arquivo.');
   }
   const configValida=c=>c&&typeof c==='object'&&Array.isArray(c.para)&&Array.isArray(c.cc)&&Array.isArray(c.categorias)&&c.categorias.length&&c.jornada?{...c,id:'main',jornadas:Array.isArray(c.jornadas)&&c.jornadas.every(j=>j&&typeof j.desde==='string'&&Array.isArray(j.dias))?c.jornadas:undefined,rotinas:Array.isArray(c.rotinas)?c.rotinas:undefined}:null;
   const marcasOk=l=>Object.fromEntries(l.filter(k=>/^A\d{6,}$/.test(k)).map(k=>[k,true]));
@@ -1266,7 +1276,7 @@ function makeApp(store,now=()=>Date.now()){
     if(!o||typeof o!=='object'||Array.isArray(o)||o.versao!==1)throw new Error('O arquivo não é um backup versão 1 deste registro.');
     for(const k of['atividades','evidencias','selos','pendencias','auditoria'])if(!Array.isArray(o[k]))throw new Error('Campo ausente no backup: '+k+'.');
     if(!await vazio())throw new Error('Importação só é permitida em registro vazio. Use este recurso em um registro novo.');
-    const extras=[...(o.ausencias||[]),...(o.envios||[]),...(o.retratos||[]),...(o.parciais||[]),...(o.versoesEdicao||[])];
+    const extras=[...(o.ausencias||[]),...(o.envios||[]),...(o.semEnvio||[]),...(o.retratos||[]),...(o.parciais||[]),...(o.versoesEdicao||[])];
     validarDados({atividades:o.atividades,evidencias:o.evidencias,selos:o.selos,pendencias:o.pendencias,auditoria:o.auditoria,extras});
     const dec=(b,m)=>{try{return Uint8Array.from(atob(b||''),c=>c.charCodeAt(0))}catch(x){throw new Error(m)}};
     const bytes=new Map(),semConteudo=[];
@@ -1344,6 +1354,7 @@ function makeApp(store,now=()=>Date.now()){
     await store.put('config',seq);
     if(o.atividades.length===0&&o.ausencia)await store.put('config',{...o.ausencia,id:'ausencia-'+k});
     if(o.envio)await store.put('config',{...o.envio,id:'envio-'+k});
+    if(o.semEnvio)await store.put('config',{...o.semEnvio,id:'semenvio-'+k});
     const fotos=(o.evidencias||[]).length;
     await log('dia.carregar',{dia:k,atividades:o.atividades.length,fotosNaoCarregadas:fotos});
     st.pend.add(k);await fila();await flush();
@@ -1460,13 +1471,13 @@ function makeApp(store,now=()=>Date.now()){
     const d=new Set();
     for(const x of['activities','evidences'])for(const a of await store.all(x))d.add(a.diaRef);
     for(const s of await store.all('days'))d.add(s.day);
-    for(const c of await store.all('config'))if(/^(ausencia|envio|retrato|parcial)-/.test(String(c.id))&&c.dia)d.add(c.dia);
+    for(const c of await store.all('config'))if(/^(ausencia|envio|semenvio|retrato|parcial)-/.test(String(c.id))&&c.dia)d.add(c.dia);
     return d;
   }
   async function versoesDoDia(k){const o=[];for(const a of await listar(k))if(a.edicoes){const v=await store.get('config','versoes-'+a.id);if(v)o.push(v)}return o.length?o:undefined}
   async function dayRecord(k){
     const ev=(await store.all('evidences')).filter(e=>e.diaRef===k).sort(byTime);
-    return{dia:k,atividades:await listar(k),evidencias:ev.map(e=>{const{bytes,gravada,...m}=e;return{...m,arquivo:evPath(e)}}),ausencia:(await store.get('config','ausencia-'+k))||null,envio:(await store.get('config','envio-'+k))||null,anulacao:await opc('ausencia-anulada-'+k),retrato:await opc('retrato-'+k),parcial:await opc('parcial-'+k),versoes:await versoesDoDia(k)};
+    return{dia:k,atividades:await listar(k),evidencias:ev.map(e=>{const{bytes,gravada,...m}=e;return{...m,arquivo:evPath(e)}}),ausencia:(await store.get('config','ausencia-'+k))||null,envio:(await store.get('config','envio-'+k))||null,semEnvio:await opc('semenvio-'+k),anulacao:await opc('ausencia-anulada-'+k),retrato:await opc('retrato-'+k),parcial:await opc('parcial-'+k),versoes:await versoesDoDia(k)};
   }
   async function syncDay(k){
     const txt=await lacrar(canon(await dayRecord(k)));
@@ -1617,14 +1628,14 @@ function makeApp(store,now=()=>Date.now()){
       evidencias:await Promise.all((await store.all('evidences')).map(async e=>{if(!cabe.has(e.id))return{...e,base64:null,semConteudo:true,grande:true};const r=await store.get('evidenceBytes',e.id);return r&&r.bytes?{...e,base64:b64(r.bytes)}:{...e,base64:null,semConteudo:true}})),selos:await store.all('days'),pendencias:await store.all('pendings'),auditoria:await audit(),
       pendenciasFotos:await Promise.all((await store.all('pendings')).flatMap(p=>(p.fotos||[]).map(f=>f.id)).map(async id=>{const r=await store.get('evidenceBytes',id);return r?{id,base64:b64(r.bytes)}:null})).then(a=>a.filter(Boolean)),
       ausencias:(await store.all('config')).filter(c=>String(c.id).startsWith('ausencia-')),
-      envios:(await store.all('config')).filter(c=>String(c.id).startsWith('envio-')),
+      envios:(await store.all('config')).filter(c=>String(c.id).startsWith('envio-')),semEnvio:(await store.all('config')).filter(c=>String(c.id).startsWith('semenvio-')),
       parciais:(await store.all('config')).filter(c=>String(c.id).startsWith('parcial-')),versoesEdicao:(await store.all('config')).filter(c=>String(c.id).startsWith('versoes-')),
       retratos:(await store.all('config')).filter(c=>String(c.id).startsWith('retrato-')),
       origemPendencias:(await store.get('config','origem-pend'))||null,antigos:await antigos(),destaques:await destaques()};
   }
   // Tudo que grava passa por uma fila única; as funções internas chamam umas às outras sem a fila, então não há impasse.
   const S=f=>(...a)=>travaOp(()=>f(...a));
-  const seguro=Object.fromEntries(Object.entries({setConfig,criar,editar,excluir,anexar,removerEv,iniciar,useDir,setDir,flush,restaurar,importarTudo,migrarEvidencias,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,importarPendencias,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,salvarRascunho,limparRascunho,copiarDiaAnterior,vincularPendencia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,editarLegenda,fecharAte,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,importarPonto,gravarPonto,criarPendencia,editarPendencia,moverPendencia,excluirPendencia,confirmarSaida,configurarProtecao,removerProtecao,backupSemanal,ativarSync,desativarSync,trocarPrincipal,mesclar,resolverConflito,resolverSobra,destacar,importarAntigos,apagarAntigos}).map(([k,f])=>[k,S(f)]));
+  const seguro=Object.fromEntries(Object.entries({setConfig,criar,editar,excluir,anexar,removerEv,iniciar,useDir,setDir,flush,restaurar,importarTudo,migrarEvidencias,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,importarPendencias,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,dispensarEnvio,salvarRascunho,limparRascunho,copiarDiaAnterior,vincularPendencia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,editarLegenda,fecharAte,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,importarPonto,gravarPonto,criarPendencia,editarPendencia,moverPendencia,excluirPendencia,confirmarSaida,configurarProtecao,removerProtecao,backupSemanal,ativarSync,desativarSync,trocarPrincipal,mesclar,resolverConflito,resolverSobra,destacar,importarAntigos,apagarAntigos}).map(([k,f])=>[k,S(f)]));
   // ---- Sugestões: textos já usados, do mais frequente ao menos; locais e pessoas para completar
   async function vocabulario(){
     const m=new Map(),loc=new Map(),pes=new Map(),soma=(x,v)=>{if(v)x.set(v,(x.get(v)||0)+1)};
@@ -1666,11 +1677,12 @@ function makeApp(store,now=()=>Date.now()){
   }
   // ---- Situação de cada dia (faixa da semana, calendário e indicadores)
   async function lerSituacoes(){
-    const n=new Map(),fechados=new Set((await store.all('days')).map(d=>d.day)),enviados=new Set(),aus=new Map(),anul=new Set(),par=new Map(),cfg=await getConfig();
+    const n=new Map(),selos=new Map((await store.all('days')).map(d=>[d.day,d.seal])),fechados=new Set(selos.keys()),sem=new Map(),enviados=new Set(),aus=new Map(),anul=new Set(),par=new Map(),cfg=await getConfig();
     for(const a of await store.all('activities'))n.set(a.diaRef,(n.get(a.diaRef)||0)+1);
     for(const x of await store.all('config')){
       const id=String(x.id);
-      if(id.startsWith('envio-'))enviados.add(x.dia);
+      if(id.startsWith('semenvio-'))sem.set(x.dia,x.selo);
+      else if(id.startsWith('envio-'))enviados.add(x.dia);
       else if(id.startsWith('ausencia-anulada-'))anul.add(x.dia);
       else if(id.startsWith('ausencia-'))aus.set(x.dia,x.motivo);
       else if(id.startsWith('parcial-'))par.set(x.dia,x);
@@ -1678,7 +1690,7 @@ function makeApp(store,now=()=>Date.now()){
     const hoje=dayKey(now()),inicio=[...n.keys(),...aus.keys()].sort()[0];
     const de=k=>{
       const q=n.get(k)||0,f=fechados.has(k),prev=!q&&!f&&!aus.get(k)?cfg.agenda[k]:null,motivo=aus.get(k)||prev||null,fer=feriado(k),util=!!jornadaPara(k,cfg)&&!fer&&!!inicio&&k>=inicio,justificativa=cfg.justificativas[k]||null;
-      const sit=prev?'previsto':motivo&&!q?'ausente':enviados.has(k)?'enviado':f?'fechado':q?'aberto':k>hoje?'futuro':'vazio';
+      const sit=prev?'previsto':motivo&&!q?'ausente':enviados.has(k)?'enviado':f?(sem.get(k)===selos.get(k)?'dispensado':'fechado'):q?'aberto':k>hoje?'futuro':'vazio';
       return{dia:k,n:q,sit,motivo,corrigida:anul.has(k),util,feriado:fer,parcial:par.get(k)||null,justificativa,atraso:(sit==='aberto'||sit==='previsto')&&k<hoje};
     };
     return{de,comRegistro:[...new Set([...n.keys(),...aus.keys(),...Object.keys(cfg.agenda)])].sort(),hoje};
@@ -1691,7 +1703,7 @@ function makeApp(store,now=()=>Date.now()){
   // Dias passados com atividade que ainda não foram fechados, ou fechados sem envio marcado.
   async function diasPendentes(){
     const s=await lerSituacoes(),l=s.comRegistro.map(s.de);
-    return{abertos:l.filter(x=>x.atraso).map(x=>x.dia),naoEnviados:l.filter(x=>x.sit==='fechado'&&x.n&&x.dia<s.hoje).map(x=>x.dia)};
+    return{abertos:l.filter(x=>x.atraso&&x.sit!=='previsto').map(x=>x.dia),naoEnviados:l.filter(x=>x.sit==='fechado'&&x.n&&x.dia<s.hoje).map(x=>x.dia)};
   }
   // ==== Proteção: PIN de abertura, senha do backup e código de recuperação ====
   const ITER=600000,rnd=n=>globalThis.crypto.getRandomValues(new Uint8Array(n)),sub=()=>globalThis.crypto.subtle,deB64=t=>Uint8Array.from(atob(t),c=>c.charCodeAt(0)),txt8=t=>new TextEncoder().encode(t);
@@ -1778,7 +1790,7 @@ function makeApp(store,now=()=>Date.now()){
   // Um aparelho é o principal e só ele fecha dias, para existir uma única sequência de códigos.
   const h16=async o=>(await sha256(canon(o))).slice(0,16),aparelho=async()=>(await store.get('config','aparelho'))||null;
   const CFG_S=['nome','para','cc','categorias','tiposDoc','atalhos','rotinas','modeloEmail','jornadas'],CFG_M=['agenda','justificativas','jornadaDia'];
-  const EXTRA=/^(ausencia|ausencia-anulada|envio|retrato|parcial)-\d{4}-\d{2}-\d{2}$/;
+  const EXTRA=/^(ausencia|ausencia-anulada|envio|semenvio|retrato|parcial)-\d{4}-\d{2}-\d{2}$/;
   async function ativarSync({nome,principal}){
     nome=String(nome||'').trim().slice(0,40);if(!nome)throw new Error('Dê um nome a este aparelho.');
     const a=await aparelho();if(a)throw new Error('Este aparelho já está ligado.');
@@ -2017,11 +2029,12 @@ function makeApp(store,now=()=>Date.now()){
     r.antigos={dias:ant.length,itens:ant.reduce((t,x)=>t+x.itens.length,0)};
     r.evolucao=[...b].sort((x,y)=>x[0]<y[0]?-1:1).map(([k,v])=>({rotulo:porMes?MA[+k.slice(5,7)-1]+'/'+k.slice(2,4):porDia?SEMX[semana(k)].slice(0,3)+' '+curto(k):curto(k<de?de:k)+' a '+curto(somaD(k,6)>ate?ate:somaD(k,6)),...v}));
     const d=r.dias={registro:0,fechados:0,enviados:0,semRegistro:0,justificados:0,feriados:0,ausencias:{}};
-    for(let k=de;k<=ate&&k<=hoje;k=somaD(k,1)){const x=s.de(k);if(x.n)d.registro++;if(x.sit==='fechado'||x.sit==='enviado')d.fechados++;if(x.sit==='enviado')d.enviados++;if(x.feriado&&semana(k)%6)d.feriados++;
+    for(let k=de;k<=ate&&k<=hoje;k=somaD(k,1)){const x=s.de(k);if(x.n)d.registro++;if(x.sit==='fechado'||x.sit==='enviado'||x.sit==='dispensado')d.fechados++;if(x.sit==='enviado')d.enviados++;if(x.feriado&&semana(k)%6)d.feriados++;
       if(x.sit==='ausente'){if(x.corrigida)continue;const m=pessoal?x.motivo:motivoPublico(x.motivo);d.ausencias[m]=(d.ausencias[m]||0)+1}else if(x.sit==='vazio'&&x.util&&k<hoje){if(x.justificativa)d.justificados++;else d.semRegistro++}}
     r.envio={mesmo:0,um:0,mais:0,nao:0};const comEv=new Set(rows.filter(a=>a.evidencias).map(a=>a.diaRef));d.semEvidencia=new Set(rows.map(a=>a.diaRef)).size-comEv.size;
     const envs=new Map((await store.all('config')).filter(x=>String(x.id).startsWith('envio-')).map(x=>[x.dia,x.enviadoEm]));
-    for(const k of new Set(rows.filter(a=>a.selado).map(a=>a.diaRef))){const e=envs.get(k),g=e?diffDias(k,dayKey(Date.parse(e))):null;r.envio[g===null?'nao':g<1?'mesmo':g===1?'um':'mais']++}
+    const sel=new Map((await store.all('days')).map(d=>[d.day,d.seal])),disp=new Set((await store.all('config')).filter(x=>String(x.id).startsWith('semenvio-')&&x.selo===sel.get(x.dia)&&!envs.has(x.dia)).map(x=>x.dia));
+    for(const k of new Set(rows.filter(a=>a.selado&&!disp.has(a.diaRef)).map(a=>a.diaRef))){const e=envs.get(k),g=e?diffDias(k,dayKey(Date.parse(e))):null;r.envio[g===null?'nao':g<1?'mesmo':g===1?'um':'mais']++}
     // Resolvida continua contada mesmo se depois for apagada no Tarefas-App.
     const pn=await store.all('pendings'),bx=pn.filter(p=>p.baixa&&no(p.baixa)),cp=bx.filter(p=>p.prazo),ab=pn.filter(pendente),criada=p=>dayKey(Date.parse(p.importadoEm)),vida=bx.filter(p=>p.importadoEm&&criada(p)<=p.baixa).map(p=>diffDias(criada(p),p.baixa));
     r.pendencias={resolvidas:bx.length,noPrazo:cp.filter(p=>p.baixa<=p.prazo).length,atrasadas:cp.filter(p=>p.baixa>p.prazo).length,semPrazo:bx.length-cp.length,abertas:ab.length,vencidas:ab.filter(p=>p.prazo&&p.prazo<hoje).length,media:vida.length?Math.round(vida.reduce((a,x)=>a+x,0)/vida.length*10)/10:null,lista:bx.sort((x,y)=>x.baixa<y.baixa?-1:1).map(p=>({titulo:p.titulo,prazo:p.prazo||null,baixa:p.baixa,doc:p.docRef||'',ok:p.prazo?p.baixa<=p.prazo:null}))};
@@ -2130,7 +2143,7 @@ function makeApp(store,now=()=>Date.now()){
   async function apagarAntigos(){const l=await antigos();await store.lote(l.map(x=>['documents',null,x.id]));await log('antigos.apagar',{total:l.length});await flush();return l.length}
   const versoes=async id=>((await store.get('config','versoes-'+id))||{lista:[]}).lista;
   return{store,log,audit,configurarProtecao,travaInfo,conferirPin,trocarPin,ajustarTrava,removerProtecao,temCifra,ehCifrado,lacrar,abrirTexto,backupNaPasta,backupSemanal,guarda,aparelho,ativarSync,desativarSync,trocarPrincipal,pacote,mesclar,conflitos,resolverConflito,sobras,resolverSobra,outrosAparelhos,criarPendencia,editarPendencia,moverPendencia,excluirPendencia,saidaTarefas,confirmarSaida,paraEnviar,pedidosTarefas,proximaData,resumoDen,eml,importarPonto,gravarPonto,pontoDoDia,pontoInfo,foraDoHorario,getConfig,setConfig,AUS,feriado,motivoPublico,planoFechamento,fecharAte,prazoDesfazer,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,versoes,FORMATOS,tipoDe,tamTxt,miniatura,guardarMiniatura,conteudo,editarLegenda,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
-    anexar,removerEv,evDe,iniciar,useDir,setDir,flush,status,verificarPasta,restaurar,exportarTudo,importarTudo,vazio,migrarEvidencias,diagnosticarPasta,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,ultimoBackup,buscarTudo,envioDoDia,importarPendencias,pendencias,pendenciasTodas,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,registroDoDia,emailDoDia,dossie,diasAbertos,itensDoDia,ultimoSelado,atividadesDiaAnterior,verificarSelos,buscar,exportarCsv,relatorioPdf,relatorio,relatorioXlsx,relatorioPptx,periodoDe,vizinho,destacar,destaques,numerosDe,horasTxt,lerEmailsAntigos,importarAntigos,antigos,apagarAntigos,auditoria,getRascunho,salvarRascunho,limparRascunho,resumoSelo,copiarDiaAnterior,documentosAbertos,vincularPendencia,...seguro};
+    anexar,removerEv,evDe,iniciar,useDir,setDir,flush,status,verificarPasta,restaurar,exportarTudo,importarTudo,vazio,migrarEvidencias,diagnosticarPasta,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,ultimoBackup,buscarTudo,envioDoDia,importarPendencias,pendencias,pendenciasTodas,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,dispensarEnvio,registroDoDia,emailDoDia,dossie,diasAbertos,itensDoDia,ultimoSelado,atividadesDiaAnterior,verificarSelos,buscar,exportarCsv,relatorioPdf,relatorio,relatorioXlsx,relatorioPptx,periodoDe,vizinho,destacar,destaques,numerosDe,horasTxt,lerEmailsAntigos,importarAntigos,antigos,apagarAntigos,auditoria,getRascunho,salvarRascunho,limparRascunho,resumoSelo,copiarDiaAnterior,documentosAbertos,vincularPendencia,...seguro};
 }
 return{lerMsg,lerEml,separarEmails,lerAssunto,lerCorpoAntigo,sha256,canon,dayKey,weekday,brDate,sealOf,verifyChain,auditEntry,verifyAudit,memStore,idbStore,makeApp,DEF,VERSAO_APP};
 })();

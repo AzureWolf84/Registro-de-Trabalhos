@@ -1,5 +1,12 @@
 # Histórico de versões
 
+## 2.1.3
+- Tela E-mail: "Não vou enviar e-mail deste dia" tira um dia fechado das pendências sem marcá-lo como enviado; dá para voltar atrás. No Calendário, o mesmo para todos de uma vez.
+- Ausência prevista que já passou não conta mais como dia por fechar.
+- Marcar feriado ou atestado não trava mais quando há ausência anterior ainda não fechada.
+- Tela Hoje avisa o e-mail que falta e abre o dia certo; no Calendário as listas de pendências ficam no alto.
+- Cada tela nova abre no topo.
+
 ## 2.1.2 (2026-12-28)
 - Texto digitado enquanto a tela Hoje era montada, como logo ao abrir o app, podia sumir. Agora texto, cursor e foco são preservados.
 - Sem pasta de backup, a tela não é mais desenhada duas vezes na abertura.
