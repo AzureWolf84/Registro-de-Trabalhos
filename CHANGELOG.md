@@ -1,5 +1,10 @@
 # Histórico de versões
 
+## 2.1.4
+- Registro de atividade: informe início e término; o app calcula a duração e a mostra antes de registrar.
+- Término antes do início é recusado, salvo virada de meia-noite com até 12 horas.
+- Registros antigos que só têm a duração continuam como estavam.
+
 ## 2.1.3
 - Tela E-mail: "Não vou enviar e-mail deste dia" tira um dia fechado das pendências sem marcá-lo como enviado; dá para voltar atrás. No Calendário, o mesmo para todos de uma vez.
 - Ausência prevista que já passou não conta mais como dia por fechar.

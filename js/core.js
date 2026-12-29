@@ -263,7 +263,7 @@ function lerCorpoAntigo(c){
   return{itens,tarefas};
 }
 
-const VERSAO_APP='2.1.3';
+const VERSAO_APP='2.1.4';
 const DEF={id:'main',nome:'',
   para:[],
   cc:[],
@@ -376,11 +376,22 @@ function makeApp(store,now=()=>Date.now()){
     return m;
   }
   const durTxt=m=>m<60?m+' min':Math.floor(m/60)+'h'+(m%60?String(m%60).padStart(2,'0'):'');
+  // Término menor que o início só vale como virada de meia-noite até 12 horas; acima disso é erro de digitação.
+  function minutosEntre(ini,fim){
+    const min=t=>+t.slice(0,2)*60+ +t.slice(3,5),x=min(fim)-min(ini);
+    return x>0?x:x<0&&x+1440<=720?x+1440:null;
+  }
   // Campos opcionais só existem quando preenchidos: registros antigos mantêm o mesmo conteúdo e o mesmo código.
   function opcionais(d,cfg,orig){
     const o={},curto=(v,n,rot)=>{const t=String(v||'').trim().replace(/\s+/g,' ');if(t.length>n)throw new Error(rot+' acima de '+n+' caracteres.');return t||undefined};
     if(d.horaExec){if(!HORA.test(d.horaExec))throw new Error('Hora de execução inválida.');o.horaExec=d.horaExec}
-    o.duracao=lerDuracao(d.duracao);
+    if(d.horaFim){
+      if(!HORA.test(d.horaFim))throw new Error('Hora de término inválida.');
+      if(!o.horaExec)throw new Error('Informe o horário de início para calcular a duração.');
+      const m=minutosEntre(o.horaExec,d.horaFim);
+      if(m===null)throw new Error('Confira os horários: o término precisa ser depois do início.');
+      o.duracao=m;
+    }else o.duracao=lerDuracao(d.duracao);
     o.local=curto(d.local,80,'Local');o.pessoas=curto(d.pessoas,200,'Pessoas');
     if(d.prioridade&&d.prioridade!=='Normal'){if(!PRIOR.includes(d.prioridade))throw new Error('Prioridade inválida.');o.prioridade=d.prioridade}
     const obs=String(d.obs||'').trim();if(obs.length>1000)throw new Error('Observação acima de 1000 caracteres.');o.obs=obs||undefined;
@@ -2142,7 +2153,7 @@ function makeApp(store,now=()=>Date.now()){
   const antigos=async()=>(await store.all('documents')).filter(x=>x.tipo==='antigo').sort((a,b)=>a.dia<b.dia?1:-1);
   async function apagarAntigos(){const l=await antigos();await store.lote(l.map(x=>['documents',null,x.id]));await log('antigos.apagar',{total:l.length});await flush();return l.length}
   const versoes=async id=>((await store.get('config','versoes-'+id))||{lista:[]}).lista;
-  return{store,log,audit,configurarProtecao,travaInfo,conferirPin,trocarPin,ajustarTrava,removerProtecao,temCifra,ehCifrado,lacrar,abrirTexto,backupNaPasta,backupSemanal,guarda,aparelho,ativarSync,desativarSync,trocarPrincipal,pacote,mesclar,conflitos,resolverConflito,sobras,resolverSobra,outrosAparelhos,criarPendencia,editarPendencia,moverPendencia,excluirPendencia,saidaTarefas,confirmarSaida,paraEnviar,pedidosTarefas,proximaData,resumoDen,eml,importarPonto,gravarPonto,pontoDoDia,pontoInfo,foraDoHorario,getConfig,setConfig,AUS,feriado,motivoPublico,planoFechamento,fecharAte,prazoDesfazer,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,versoes,FORMATOS,tipoDe,tamTxt,miniatura,guardarMiniatura,conteudo,editarLegenda,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
+  return{store,log,audit,configurarProtecao,travaInfo,conferirPin,trocarPin,ajustarTrava,removerProtecao,temCifra,ehCifrado,lacrar,abrirTexto,backupNaPasta,backupSemanal,guarda,aparelho,ativarSync,desativarSync,trocarPrincipal,pacote,mesclar,conflitos,resolverConflito,sobras,resolverSobra,outrosAparelhos,criarPendencia,editarPendencia,moverPendencia,excluirPendencia,saidaTarefas,confirmarSaida,paraEnviar,pedidosTarefas,proximaData,resumoDen,eml,importarPonto,gravarPonto,pontoDoDia,pontoInfo,foraDoHorario,getConfig,setConfig,AUS,feriado,motivoPublico,planoFechamento,fecharAte,prazoDesfazer,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,versoes,FORMATOS,tipoDe,tamTxt,miniatura,guardarMiniatura,conteudo,editarLegenda,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,minutosEntre,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
     anexar,removerEv,evDe,iniciar,useDir,setDir,flush,status,verificarPasta,restaurar,exportarTudo,importarTudo,vazio,migrarEvidencias,diagnosticarPasta,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,ultimoBackup,buscarTudo,envioDoDia,importarPendencias,pendencias,pendenciasTodas,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,dispensarEnvio,registroDoDia,emailDoDia,dossie,diasAbertos,itensDoDia,ultimoSelado,atividadesDiaAnterior,verificarSelos,buscar,exportarCsv,relatorioPdf,relatorio,relatorioXlsx,relatorioPptx,periodoDe,vizinho,destacar,destaques,numerosDe,horasTxt,lerEmailsAntigos,importarAntigos,antigos,apagarAntigos,auditoria,getRascunho,salvarRascunho,limparRascunho,resumoSelo,copiarDiaAnterior,documentosAbertos,vincularPendencia,...seguro};
 }
 return{lerMsg,lerEml,separarEmails,lerAssunto,lerCorpoAntigo,sha256,canon,dayKey,weekday,brDate,sealOf,verifyChain,auditEntry,verifyAudit,memStore,idbStore,makeApp,DEF,VERSAO_APP};
