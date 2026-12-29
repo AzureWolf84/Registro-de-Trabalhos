@@ -160,3 +160,12 @@ dialog.ver{width:min(1080px,calc(100vw - 24px));max-height:calc(100vh - 24px)}.v
 .fer{color:var(--ac)}.dia.previsto{border-style:dashed}.dia.previsto .s{color:var(--ac)}
 .parc{position:absolute;top:0;bottom:0;background:repeating-linear-gradient(135deg,rgba(213,227,245,.3) 0 3px,transparent 3px 9px)}.leg i.parc-l{background:repeating-linear-gradient(135deg,#d5e3f5 0 2px,transparent 2px 5px)}
 .jor{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:0 10px}
+
+.env{display:grid;grid-template-columns:minmax(290px,350px) minmax(0,1fr);gap:14px;align-items:start}.env fieldset{border:0;padding:0;margin:0 0 14px;min-width:0}.env legend{font-weight:600;padding:0;margin-bottom:2px}
+.op{display:flex;gap:10px;align-items:flex-start;min-height:44px;padding:9px 0;margin:0;font-weight:400;cursor:pointer;overflow-wrap:anywhere}.op input{width:20px;height:20px;min-height:0;margin:2px 0 0;flex:none;accent-color:var(--btn)}
+.env-ac{display:grid;gap:8px}.env-topo{display:flex;gap:8px 14px;align-items:center;flex-wrap:wrap}.env-topo input{width:auto}.env-topo label{margin:0}.env-topo p{margin:0}.env-topo p:empty{display:none}
+.env-pre dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;margin:0 0 12px}.env-pre dt{color:var(--mut)}.env-pre dd{margin:0;overflow-wrap:anywhere}
+.folha{background:#fff;color:#111;border:1px solid var(--ln);border-radius:6px;padding:20px;overflow-x:auto}.folha table{min-width:560px}.env-pre details{margin-top:12px}.env-pre summary{cursor:pointer;padding:8px 0}
+.meta.wa{color:var(--wa);font-weight:600}
+.doss{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:18px}
+@media(max-width:1000px){.env{grid-template-columns:minmax(0,1fr)}}@media(max-width:600px){.folha{padding:14px}}

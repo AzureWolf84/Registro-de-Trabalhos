@@ -1,5 +1,12 @@
 # Histórico de versões
 
+## 1.11.0 (2026-12-28)
+- E-mail com resumo de uma linha e sem códigos técnicos, que ficam só no dossiê.
+- A cada envio: formato (tabela, tabela por categoria ou lista), tarefas, miniaturas e quais arquivos vão em anexo.
+- Baixar e-mail pronto (.eml), com destinatários, assunto, corpo, miniaturas e anexos. O app guarda o que gerou no envio.
+- Dois dossiês: o da SSP e o pessoal, com batidas de ponto, atividades fora do horário e motivo real das ausências.
+- Batidas lidas do Registro de Ponto no mesmo navegador, ou do arquivo de backup dele. Ficam só neste aparelho.
+
 ## 1.10.0 (2026-12-28)
 - Fechamento pode ser desfeito por 10 minutos, antes de marcar o envio. O log guarda o fechamento e a reabertura.
 - Dias esquecidos são fechados em ordem, num só passo, com justificativa para dias de trabalho sem registro.

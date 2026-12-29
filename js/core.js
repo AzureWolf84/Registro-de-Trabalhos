@@ -119,7 +119,7 @@ function criarTrava(nome){
   };
 }
 
-const VERSAO_APP='1.10.0';
+const VERSAO_APP='1.11.0';
 const DEF={id:'main',nome:'',
   para:[],
   cc:[],
@@ -595,9 +595,11 @@ function makeApp(store,now=()=>Date.now()){
     if((await getConfig()).agenda[k])await mudarCfg(x=>{delete x.agenda[k]},'dia.previsao',{dia:k,motivo:null,cumprida:true});
     return seal;
   }
-  async function marcarEnviado(k){
+  async function marcarEnviado(k,op){
     if(!(await store.get('days',k)))throw new Error('Feche o dia antes de marcar como enviado.');
-    await store.put('config',{id:'envio-'+k,dia:k,enviadoEm:new Date(now()).toISOString()});
+    const o=op?await emailDoDia(k,op):null,an=new Set(op&&op.anexos||[]);
+    // Guarda o que o app gerou para o envio, e não o que foi mudado depois no Outlook.
+    await store.put('config',{id:'envio-'+k,dia:k,enviadoEm:new Date(now()).toISOString(),...(o?{formato:o.formato,texto:o.texto,anexos:o.evidencias.filter(e=>an.has(e.id)).map(e=>e.arquivo)}:{})});
     await log('dia.enviado',{dia:k});await mark(k);
   }
   async function registroDoDia(k){
@@ -628,7 +630,7 @@ function makeApp(store,now=()=>Date.now()){
     if(!motivoAus)for(const a of [...r.acts].sort(porHora)){
       let retif=null;
       if(a.retificaId){const o=await store.get('activities',a.retificaId);retif=o?brDate(o.diaRef).slice(0,5):'dia anterior';if(a.motivoRet)retif+=': '+a.motivoRet}
-      atividades.push({hora:periodo(a),registro:(a.retroativo?dataHora(a.criadoEm).slice(0,5)+' ':'')+hora(a.criadoEm),retro:a.retroativo?dataHora(a.criadoEm).slice(0,5):'',texto:a.texto,comp:complemento(a),doc:docsTxt(a).join(', '),situacao:a.status,retif});
+      atividades.push({hora:periodo(a),registro:(a.retroativo?dataHora(a.criadoEm).slice(0,5)+' ':'')+hora(a.criadoEm),retro:a.retroativo?dataHora(a.criadoEm).slice(0,5):'',texto:a.texto,comp:complemento(a),doc:docsTxt(a).join(', '),situacao:a.status,retif,categoria:a.categoria,id:a.id});
     }
     const foto=await store.get('config','retrato-'+k),pend=foto?foto.pendencias:await pendencias();
     const mod=r.cfg.modeloEmail||{saudacao:'Bom dia.',abertura:'Segue atividades realizadas {quando}.',assinatura:'At.'};
@@ -636,24 +638,34 @@ function makeApp(store,now=()=>Date.now()){
       para:r.cfg.para,cc:r.cfg.cc,parcial:par?par.de+' às '+par.ate+', '+(RESERVADO.has(par.motivo)?'justificada':par.motivo.toLowerCase()):'',ausencia:motivoAus,anulada:!!anulada,atividades,
       baixas:(foto?foto.baixas:r.bai.filter(p=>!p.atividadeId)).map(p=>({titulo:p.titulo,feito:brDate(p.baixa).slice(0,5)})),
       pendencias:pend.map(p=>({titulo:p.titulo+(p.status==='done'?' (concluída, aguardando baixa)':''),prazo:p.prazo?brDate(p.prazo).slice(0,5):''})),
-      evidencias:r.ev.map(e=>({id:e.id,nome:(e.legenda?e.legenda+', ':'')+e.nome,hash:e.hash})),selo:r.sealed.seal};
+      evidencias:r.ev.map(e=>({id:e.id,atividade:e.atividade,legenda:e.legenda||e.nome,arquivo:e.nome,tipo:e.tipo,tamanho:e.tamanho}))};
   }
   const diaAus=m=>m==='Ausência justificada'?'Ausência justificada neste dia.':'Dia de ausência: '+m+'.';
+  const plural=(n,um,muitos)=>n+' '+(n===1?um:muitos);
+  // Uma linha para quem só lê o começo do e-mail.
+  function resumoCorpo(c){
+    if(c.ausencia||!c.atividades.length)return'';
+    const n=x=>c.atividades.filter(a=>a.situacao===x).length,abertas=[[n('Em andamento'),'em andamento'],[n('Aguardando'),'aguardando']].filter(x=>x[0]).map(x=>x[0]+' '+x[1]),feitas=n('Concluída');
+    return'Resumo: '+[plural(c.atividades.length,'atividade','atividades')+(abertas.length?' ('+[feitas&&plural(feitas,'concluída','concluídas'),...abertas].filter(Boolean).join(', ')+')':c.atividades.length===1?' concluída':', todas concluídas'),
+      c.baixas.length&&plural(c.baixas.length,'pendência baixada','pendências baixadas'),c.evidencias.length&&plural(c.evidencias.length,'evidência','evidências'),c.comPend&&c.pendencias.length&&plural(c.pendencias.length,'tarefa a realizar','tarefas a realizar')].filter(Boolean).join(', ')+'.';
+  }
   const marcas=a=>(a.retif?' (retificação do registro de '+a.retif+')':'')+(a.retro?' (registrado depois, em '+a.retro+')':'');
   const naLista=a=>(a.hora?a.hora+' - ':'')+a.texto+marcas(a)+(a.comp?'\n'+a.comp+'.':'')+(a.hora&&a.hora.slice(0,5)!==a.registro&&!a.retro?'\nRegistrada às '+a.registro+'.':'');
   function cauda(c){
     const L=[];
     if(c.parcial)L.push('Ausência parcial: '+c.parcial+'.','');
     for(const b of c.baixas)L.push('- Baixa: '+b.titulo+' (Feito '+b.feito+')');
-    L.push('','Tarefas a Realizar:');
-    if(!c.pendencias.length)L.push('- Nenhuma.');
-    for(const p of c.pendencias)L.push('- '+p.titulo+(p.prazo?' (prazo '+p.prazo+')':''));
-    if(c.evidencias.length){L.push('','Evidências:');for(const e of c.evidencias)L.push('- '+e.id+' '+e.nome+' · SHA-256 '+e.hash)}
-    L.push('','Selo do dia: '+c.selo,'',c.assinatura);
+    if(c.comPend){
+      L.push('','Tarefas a Realizar:');
+      if(!c.pendencias.length)L.push('- Nenhuma.');
+      for(const p of c.pendencias)L.push('- '+p.titulo+(p.prazo?' (prazo '+p.prazo+')':''));
+    }
+    if(c.evidencias.length){L.push('','Evidências:');for(const e of c.evidencias)L.push('- '+e.legenda+' ('+e.arquivo+(c.anexos.has(e.id)?', em anexo':'')+')')}
+    L.push('',c.assinatura);
     return L;
   }
   function textoLista(c){
-    const L=[c.saudacao,'',c.abertura,''];
+    const L=[c.saudacao,'',c.abertura,'',...(c.resumo?[c.resumo,'']:[])];
     if(c.ausencia)L.push(diaAus(c.ausencia));else if(c.anulada)L.push('Ausência registrada neste dia foi anulada por correção.');
     else{
       c.atividades.forEach((a,i)=>{
@@ -665,44 +677,124 @@ function makeApp(store,now=()=>Date.now()){
     }
     return L.concat(c.parcial?['']:[]).concat(cauda(c)).join('\n');
   }
-  function textoTabela(c){
-    const L=[c.saudacao,'',c.abertura,''];
+  // Ordem das categorias: a da primeira atividade de cada uma.
+  const grupos=c=>{const m=new Map();for(const a of c.atividades){if(!m.has(a.categoria))m.set(a.categoria,[]);m.get(a.categoria).push(a)}return[...m]};
+  function textoTabela(c,porCat){
+    const L=[c.saudacao,'',c.abertura,'',...(c.resumo?[c.resumo,'']:[])];
     if(c.ausencia)L.push(diaAus(c.ausencia));else if(c.anulada)L.push('Ausência registrada neste dia foi anulada por correção.');
     else{
       L.push(['Nº','Horário','Atividade','Documento','Situação','Registrado'].join('\t'));
-      c.atividades.forEach((a,i)=>L.push([i+1,a.hora,(a.texto+marcas(a)+(a.comp?' / '+a.comp:'')).replace(/[\n\t]+/g,' / '),a.doc,a.situacao,a.registro].join('\t')));
+      let i=0;const li=a=>L.push([++i,a.hora,(a.texto+marcas(a)+(a.comp?' / '+a.comp:'')).replace(/[\n\t]+/g,' / '),a.doc,a.situacao,a.registro].join('\t'));
+      if(porCat)for(const[g,l]of grupos(c)){L.push(g+' ('+l.length+')');l.forEach(li)}else c.atividades.forEach(li);
     }
     return L.concat(c.atividades.length||c.ausencia?['']:[]).concat(cauda(c)).join('\n');
   }
-  function htmlCorpo(c,formato){
+  function htmlCorpo(c,formato,fonteMini=null){
+    const mins=a=>!fonteMini?'':c.evidencias.filter(e=>e.atividade===a.id).map(e=>{const u=fonteMini(e);return u?'<img src="'+escH(u)+'" alt="'+escH(e.legenda)+'" title="'+escH(e.legenda)+'" width="120" style="margin:4px 6px 0 0;border:1px solid #808080;vertical-align:top">':''}).join('');
     const F='font-family:Calibri,Arial,sans-serif;font-size:11pt';
     const p=(s,extra='')=>'<p style="margin:0 0 8pt 0;'+F+';'+extra+'">'+escH(s).replace(/\n/g,'<br>')+'</p>';
-    let H=p(c.saudacao)+p(c.abertura);
+    let H=p(c.saudacao)+p(c.abertura)+(c.resumo?p(c.resumo,'font-weight:bold'):'');
     if(c.ausencia)H+=p(diaAus(c.ausencia));else if(c.anulada)H+=p('Ausência registrada neste dia foi anulada por correção.');
-    else if(formato==='tabela'){
+    else if(formato!=='lista'){
       const td='style="border:1px solid #808080;padding:4px 6px;vertical-align:top;'+F+'"';
       const th='style="border:1px solid #808080;padding:4px 6px;background:#D9E2F3;text-align:left;font-weight:bold;'+F+'"';
       H+='<table style="border-collapse:collapse;width:100%"><tr>'+['Nº','Horário','Atividade','Documento','Situação','Registrado'].map(x=>'<td '+th+'>'+x+'</td>').join('')+'</tr>';
-      c.atividades.forEach((a,i)=>{H+='<tr><td '+td+'>'+(i+1)+'</td><td '+td+'>'+escH(a.hora)+'</td><td '+td+'>'+escH(a.texto).replace(/\n/g,'<br>')+(marcas(a)?'<br><i>'+escH(marcas(a).trim())+'</i>':'')+(a.comp?'<br><i>'+escH(a.comp)+'</i>':'')+'</td><td '+td+'>'+escH(a.doc)+'</td><td '+td+'>'+escH(a.situacao)+'</td><td '+td+'>'+escH(a.registro)+'</td></tr>'});
+      let i=-1;const li=a=>{i++;H+='<tr><td '+td+'>'+(i+1)+'</td><td '+td+'>'+escH(a.hora)+'</td><td '+td+'>'+escH(a.texto).replace(/\n/g,'<br>')+(marcas(a)?'<br><i>'+escH(marcas(a).trim())+'</i>':'')+(a.comp?'<br><i>'+escH(a.comp)+'</i>':'')+(mins(a)?'<br>'+mins(a):'')+'</td><td '+td+'>'+escH(a.doc)+'</td><td '+td+'>'+escH(a.situacao)+'</td><td '+td+'>'+escH(a.registro)+'</td></tr>'};
+      if(formato==='categoria')for(const[g,l]of grupos(c)){H+='<tr><td colspan="6" style="border:1px solid #808080;padding:4px 6px;background:#F2F2F2;font-weight:bold;'+F+'">'+escH(g)+' ('+l.length+')</td></tr>';l.forEach(li)}else c.atividades.forEach(li);
       H+='</table><p style="margin:0 0 8pt 0"></p>';
     }else{
       c.atividades.forEach((a,i)=>{
         H+=p('- '+naLista(a),'margin-bottom:'+(a.doc?'2':'8')+'pt;');
         if(a.doc)H+=p('* '+a.doc+(a.situacao!=='Concluída'?' ('+a.situacao.toLowerCase()+')':''),'margin-bottom:8pt;');
+        if(mins(a))H+='<p style="margin:0 0 8pt 0">'+mins(a)+'</p>';
       });
     }
-    for(const l of cauda(c))H+=p(l);
+    for(const l of cauda(c))if(l)H+=p(l,/^- /.test(l)?'margin-bottom:2pt':/:$/.test(l)?'margin-top:8pt;margin-bottom:2pt;font-weight:bold':l===c.assinatura?'margin-top:10pt':'');
     return H;
   }
-  async function emailDoDia(k,formato='lista'){
-    const c=await montarCorpo(k);
-    return{assunto:c.assunto,para:c.para,cc:c.cc,formato,
-      texto:formato==='tabela'?textoTabela(c):textoLista(c),
-      html:htmlCorpo(c,formato)};
+  // op: {formato: 'tabela'|'categoria'|'lista', anexos: [ids], pendencias: bool, miniaturas: bool}
+  async function prepararCorpo(k,op){
+    const o=typeof op==='string'?{formato:op}:op||{},c=await montarCorpo(k);
+    c.comPend=o.pendencias!==false;c.anexos=new Set(o.anexos||[]);c.resumo=resumoCorpo(c);
+    return{c,formato:['tabela','categoria','lista'].includes(o.formato)?o.formato:'lista',miniaturas:!!o.miniaturas};
+  }
+  const corpoTexto=(c,f)=>f==='lista'?textoLista(c):textoTabela(c,f==='categoria');
+  async function emailDoDia(k,op='lista'){
+    const{c,formato,miniaturas}=await prepararCorpo(k,op),us=new Map();
+    if(miniaturas)for(const e of c.evidencias){const b=await miniatura(e.id);if(b)us.set(e.id,'data:image/jpeg;base64,'+b64(b))}
+    return{assunto:c.assunto,para:c.para,cc:c.cc,formato,texto:corpoTexto(c,formato),html:htmlCorpo(c,formato,miniaturas?e=>us.get(e.id):null),semMini:htmlCorpo(c,formato),evidencias:c.evidencias};
+  }
+  // ---- Arquivo .eml: rascunho que o Outlook abre pronto para enviar, com anexos e miniaturas
+  function b64(u){u=new Uint8Array(u);let r='';for(let i=0;i<u.length;i+=24573)r+=btoa(String.fromCharCode.apply(null,u.subarray(i,i+24573)));return r}
+  const u8t=t=>new TextEncoder().encode(t),dobrar=t=>t.replace(/.{76}(?=.)/g,'$&\r\n');
+  // Cabeçalho com acento (RFC 2047): blocos de até 45 bytes, sem partir um caractere.
+  function cabecalho(t){
+    t=String(t).replace(/[\r\n]+/g,' ');if(/^[\x20-\x7e]*$/.test(t)&&t.length<70)return t;
+    const out=[];let a='';for(const ch of t){if(u8t(a+ch).length>45){out.push(a);a=''}a+=ch}out.push(a);
+    return out.map(x=>'=?UTF-8?B?'+b64(u8t(x))+'?=').join('\r\n ');
+  }
+  // Nome simples vai direto; com acento, no padrão RFC 2231. O Content-Type repete o nome em RFC 2047 para o Outlook antigo.
+  const simples=n=>/^[\x20-\x7e]*$/.test(n)&&!/["\\]/.test(n)&&n.length<70,nomeArq=n=>simples(n)?'filename="'+n+'"':"filename*=UTF-8''"+encodeURIComponent(n).replace(/['()*]/g,x=>'%'+x.charCodeAt(0).toString(16).toUpperCase());
+  const nomeTipo=n=>';\r\n name="'+(simples(n)?n:cabecalho(n))+'"';
+  const endereco=l=>l.map(x=>String(x).replace(/[\r\n]+/g,' ').trim()).filter(Boolean).join(',\r\n ');
+  async function eml(k,op={}){
+    const{c,formato,miniaturas}=await prepararCorpo(k,op),N='\r\n',id=(await sha256(k+now())).slice(0,20),B=x=>'=_'+x+'_'+id,minis=[],anexos=[],faltam=[];
+    if(miniaturas)for(const e of c.evidencias){const b=await miniatura(e.id);if(b)minis.push([e,b])}
+    for(const e of c.evidencias)if(c.anexos.has(e.id)){const b=await conteudo(e.id);if(b&&await sha256(b)===(await store.get('evidences',e.id)).hash)anexos.push([e,b]);else faltam.push(e.arquivo)}
+    if(faltam.length)throw new Error('O conteúdo de '+faltam.join(', ')+' não está íntegro neste aparelho. Desmarque para continuar.');
+    const cid=e=>e.id+'.'+id+'@registro',tem=new Set(minis.map(x=>x[0].id)),P=[];
+    const corpo=(tipo,t)=>'Content-Type: '+tipo+'; charset=utf-8'+N+'Content-Transfer-Encoding: base64'+N+N+dobrar(b64(u8t(t)))+N;
+    P.push('X-Unsent: 1'+N+(c.para.length?'To: '+endereco(c.para)+N:'')+(c.cc.length?'Cc: '+endereco(c.cc)+N:'')+'Subject: '+cabecalho(c.assunto)+N+'MIME-Version: 1.0'+N+'Content-Type: multipart/mixed; boundary="'+B('M')+'"'+N+N);
+    P.push('--'+B('M')+N+'Content-Type: multipart/related; type="multipart/alternative"; boundary="'+B('R')+'"'+N+N+'--'+B('R')+N+'Content-Type: multipart/alternative; boundary="'+B('A')+'"'+N+N);
+    P.push('--'+B('A')+N+corpo('text/plain',corpoTexto(c,formato).replace(/\n/g,N))+'--'+B('A')+N+corpo('text/html','<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"></head><body>'+htmlCorpo(c,formato,e=>tem.has(e.id)?'cid:'+cid(e):null)+'</body></html>')+'--'+B('A')+'--'+N);
+    for(const[e,b]of minis)P.push('--'+B('R')+N+'Content-Type: image/jpeg'+N+'Content-Transfer-Encoding: base64'+N+'Content-ID: <'+cid(e)+'>'+N+'Content-Disposition: inline; '+nomeArq(e.id+'.jpg')+N+N,dobrar(b64(b)),N);
+    P.push('--'+B('R')+'--'+N);
+    for(const[e,b]of anexos)P.push('--'+B('M')+N+'Content-Type: '+(/^[\w.+-]+\/[\w.+-]+$/.test(e.tipo)?e.tipo:'application/octet-stream')+nomeTipo(e.arquivo)+N+'Content-Transfer-Encoding: base64'+N+'Content-Disposition: attachment; '+nomeArq(e.arquivo)+N+N,dobrar(b64(b)),N);
+    P.push('--'+B('M')+'--'+N);
+    return{nome:'trabalhos-'+k+'.eml',partes:P,tamanho:P.reduce((s,x)=>s+x.length,0)};
+  }
+  // ---- Batidas do Registro de Ponto: só data, hora e tipo, guardadas neste aparelho. Ficam fora da pasta, do JSON, do e-mail e do dossiê da SSP.
+  const PT=['entrada','saida_intervalo','retorno_intervalo','saida'],PTN={entrada:'Entrada',saida_intervalo:'Saída para o intervalo',retorno_intervalo:'Retorno do intervalo',saida:'Saída'};
+  async function gravarPonto(lista,fonte){
+    const dias={};let ini='9999',fim='';
+    for(const b of lista){
+      if(!b||!isDia(b.data)||!PT.includes(b.tipo)||!HORA.test(String(b.hora||'').slice(0,5)))continue;
+      (dias[b.data]=dias[b.data]||[]).push({tipo:b.tipo,hora:String(b.hora).slice(0,5)});if(b.data<ini)ini=b.data;if(b.data>fim)fim=b.data;
+    }
+    if(!fim)throw new Error('Nenhuma batida encontrada.');
+    for(const d in dias)dias[d].sort((x,y)=>PT.indexOf(x.tipo)-PT.indexOf(y.tipo));
+    const at=(await store.get('config','ponto'))||{dias:{}},novo={};
+    // A fonte manda no período que ela cobre; fora dele, fica o que já havia.
+    for(const d in at.dias)if(d<ini||d>fim)novo[d]=at.dias[d];
+    Object.assign(novo,dias);await store.put('config',{id:'ponto',dias:novo,fonte,em:new Date(now()).toISOString()});
+    return{dias:Object.keys(dias).length,ini,fim};
+  }
+  async function importarPonto(txt){
+    let e;try{e=JSON.parse(txt)}catch(x){throw new Error('O arquivo não é um backup do Registro de Ponto.')}
+    if(!e||e.formato!=='ponto-backup'||typeof e.dados!=='string')throw new Error('O arquivo não é um backup do Registro de Ponto.');
+    if(await sha256(e.dados)!==e.sha256)throw new Error('O backup do Registro de Ponto está corrompido: o código de conferência não bate.');
+    const d=JSON.parse(e.dados);if(!Array.isArray(d.batidas))throw new Error('O backup não tem batidas.');
+    const r=await gravarPonto(d.batidas,'arquivo');await log('ponto.importar',{dias:r.dias,de:r.ini,ate:r.fim});return r;
+  }
+  async function pontoDoDia(k){
+    const p=await store.get('config','ponto'),l=p&&p.dias[k]||[];if(!l.length)return null;
+    // Batida menor que a anterior passou da meia-noite.
+    let u=-1;const m=l.map(b=>{let t=+b.hora.slice(0,2)*60+ +b.hora.slice(3);while(t<u)t+=1440;u=t;return{...b,min:t}}),h=t=>m.find(b=>b.tipo===t),e=h('entrada'),s=h('saida'),a=h('saida_intervalo'),r=h('retorno_intervalo');
+    return{batidas:m.map(b=>({...b,nome:PTN[b.tipo]})),ini:e?e.min:null,fim:s?s.min:null,trabalhado:e&&s&&!a===!r?s.min-e.min-(a?r.min-a.min:0):null,em:p.em};
+  }
+  const pontoInfo=async()=>{const p=await store.get('config','ponto');if(!p)return null;const d=Object.keys(p.dias).sort();return{dias:d.length,ini:d[0],fim:d[d.length-1],fonte:p.fonte,em:p.em}};
+  // Só com hora de execução informada: a hora do registro não prova quando o trabalho foi feito.
+  function foraDoHorario(a,c){
+    if(!a.horaExec)return null;
+    const j=jornadaPara(a.diaRef,c);if(!j)return'dia sem jornada';
+    const mi=x=>{const[h,m]=x.split(':');return h*60+ +(m||0)},[x,y]=j.split('x').map(mi),i=mi(a.horaExec),f=i+(a.duracao||0);
+    if(y<=x)return null;
+    const p=[i<x&&'antes da entrada',f>y&&'depois da saída'].filter(Boolean);return p.length?p.join(' e '):null;
   }
   const tamTxt=n=>n<1024?n+' B':n<1048576?Math.round(n/1024)+' KB':(n/1048576).toFixed(1).replace('.',',')+' MB';
   // "imagens(evidência, conteúdo)" vem da interface e devolve {mini, paginas, total} em data: URI. PDF vira uma imagem por página.
-  async function dossie(k,imagens=null){
+  async function dossie(k,imagens=null,pessoal=false){
+    const pub=m=>pessoal?m:motivoPublico(m);
     const r=await registroDoDia(k);
     if(!r.sealed)throw new Error('Dossiê só para dia fechado.');
     const integ=await verifyAll(),fotos=new Map((await conferirFotos(k)).map(p=>[p.id,p.problema]));
@@ -710,15 +802,23 @@ function makeApp(store,now=()=>Date.now()){
     const retBy={};
     for(const x of await store.all('activities'))if(x.retificaId)retBy[x.retificaId]=x.id;
     const H=[];
-    H.push('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Dossiê '+escH(brDate(k))+'</title><style>body{font:12px/1.4 Arial,sans-serif;color:#111;margin:20px}h1{font-size:17px}h2{font-size:14px;margin-top:18px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #999;padding:4px;vertical-align:top;text-align:left}.h{font-family:Consolas,monospace;font-size:10px;word-break:break-all}img{border:1px solid #999}.mini{max-width:110px;max-height:90px;display:block;margin:0 0 2px}td figure{margin:0 0 8px}td figcaption{font-size:11px}.pag{page-break-before:always;break-before:page}.pag img,.foto img{display:block;max-width:100%;max-height:235mm;margin:6px auto 0}.foto{break-inside:avoid;margin:0 0 18px}.foto img{max-height:150mm;margin-left:0}@media print{@page{margin:12mm}thead{display:table-header-group}tr{break-inside:avoid}}</style></head><body>');
-    H.push('<h1>Dossiê de registro de trabalhos · '+escH(brDate(k))+' ('+escH(weekday(k))+')</h1>');
+    H.push('<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>'+(pessoal?'Dossiê pessoal ':'Dossiê ')+escH(brDate(k))+'</title><style>body{font:12px/1.4 Arial,sans-serif;color:#111;margin:20px}h1{font-size:17px}h2{font-size:14px;margin-top:18px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #999;padding:4px;vertical-align:top;text-align:left}.h{font-family:Consolas,monospace;font-size:10px;word-break:break-all}img{border:1px solid #999}.mini{max-width:110px;max-height:90px;display:block;margin:0 0 2px}td figure{margin:0 0 8px}td figcaption{font-size:11px}.pag{page-break-before:always;break-before:page}.pag img,.foto img{display:block;max-width:100%;max-height:235mm;margin:6px auto 0}.foto{break-inside:avoid;margin:0 0 18px}.foto img{max-height:150mm;margin-left:0}@media print{@page{margin:12mm}thead{display:table-header-group}tr{break-inside:avoid}}</style></head><body>');
+    H.push('<h1>'+(pessoal?'Dossiê pessoal de trabalho':'Dossiê de registro de trabalhos')+' · '+escH(brDate(k))+' ('+escH(weekday(k))+')</h1>');
     H.push('<p>Jornada: '+escH(jornadaPara(k,r.cfg)||'sem jornada')+' · Fechado em '+escH(dataHora(r.sealed.at))+'</p>');
     H.push('<p>Integridade do sistema (log de auditoria, cadeia de selos e evidências do dia): '+(integ.ok&&!fotos.size?'confere':'<b>FALHA</b>')+'</p>');
     H.push('<p class="h">Selo do dia: '+escH(r.sealed.seal)+'</p>');
-    if(r.aus)H.push('<p>'+escH(diaAus(motivoPublico(r.aus.motivo)))+(anul?' <b>Ausência anulada por correção em '+escH(brDate(anul.correcaoEm))+'.</b> Motivo: '+escH(anul.motivoCorrecao)+'.':'')+'</p>');
+    if(r.aus)H.push('<p>'+escH(diaAus(pub(r.aus.motivo)))+(anul?' <b>Ausência anulada por correção em '+escH(brDate(anul.correcaoEm))+'.</b> Motivo: '+escH(anul.motivoCorrecao)+'.':'')+'</p>');
     const vis=new Map();
     if(imagens)for(const e of r.ev){const b=await conteudo(e.id);if(b&&!fotos.has(e.id))try{vis.set(e.id,await imagens(e,b))}catch(x){vis.set(e.id,{paginas:[],erro:x.message})}}
-    const parc=await store.get('config','parcial-'+k);if(parc)H.push('<p>Ausência parcial: '+escH(parc.de+' às '+parc.ate+', '+(RESERVADO.has(parc.motivo)?'justificada':parc.motivo.toLowerCase()))+'.</p>');
+    const parc=await store.get('config','parcial-'+k);if(parc)H.push('<p>Ausência parcial: '+escH(parc.de+' às '+parc.ate+', '+(!pessoal&&RESERVADO.has(parc.motivo)?'justificada':parc.motivo.toLowerCase()))+'.</p>');
+    if(pessoal){
+      const pt=await pontoDoDia(k),fora=r.acts.filter(a=>foraDoHorario(a,r.cfg));
+      H.push('<p><b>Documento pessoal.</b> Contém batidas de ponto e motivos de ausência. Não faz parte do envio diário.</p><h2>Batidas de ponto</h2>');
+      if(pt)H.push('<table><tr>'+pt.batidas.map(b=>'<th>'+escH(b.nome)+'</th>').join('')+'<th>Trabalhado</th></tr><tr>'+pt.batidas.map(b=>'<td>'+escH(b.hora)+'</td>').join('')+'<td>'+(pt.trabalhado===null?'batidas incompletas':durTxt(pt.trabalhado))+'</td></tr></table><p>Fonte: Registro de Ponto, lido em '+escH(dataHora(pt.em))+'. As batidas são informativas e não fazem parte do código do dia.</p>');
+      else H.push('<p>Sem batidas deste dia neste aparelho.</p>');
+      H.push('<h2>Fora do horário</h2>'+(fora.length?'<ul>'+fora.map(a=>'<li>'+escH(periodo(a)+' - '+a.texto)+' ('+escH(foraDoHorario(a,r.cfg))+')</li>').join('')+'</ul>':'<p>Nenhuma atividade com hora de execução fora da jornada.</p>'));
+      if(r.envio)H.push('<p>E-mail marcado como enviado em '+escH(dataHora(r.envio.enviadoEm))+(r.envio.anexos&&r.envio.anexos.length?', com anexos: '+escH(r.envio.anexos.join(', ')):'')+'.</p>');
+    }
     H.push('<h2>Atividades</h2><table><tr><th>Execução</th><th>Registrado</th><th>Categoria</th><th>Status</th><th>Atividade</th><th>Documento</th><th>Evidências</th></tr>');
     for(const a of [...r.acts].sort(porHora)){
       const ev=r.ev.filter(e=>e.atividade===a.id).map(e=>{const v=vis.get(e.id);return'<figure>'+(v&&v.mini?'<img class="mini" src="'+escH(v.mini)+'" alt="">':'')+'<figcaption><b>'+escH(e.id)+'</b> '+escH(e.legenda||e.nome)+'</figcaption></figure>'}).join('');
@@ -1321,7 +1421,7 @@ function makeApp(store,now=()=>Date.now()){
   }
   // Tudo que grava passa por uma fila única; as funções internas chamam umas às outras sem a fila, então não há impasse.
   const S=f=>(...a)=>travaOp(()=>f(...a));
-  const seguro=Object.fromEntries(Object.entries({setConfig,criar,editar,excluir,anexar,removerEv,iniciar,useDir,setDir,flush,restaurar,importarTudo,migrarEvidencias,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,importarPendencias,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,salvarRascunho,limparRascunho,copiarDiaAnterior,vincularPendencia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,editarLegenda,fecharAte,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada}).map(([k,f])=>[k,S(f)]));
+  const seguro=Object.fromEntries(Object.entries({setConfig,criar,editar,excluir,anexar,removerEv,iniciar,useDir,setDir,flush,restaurar,importarTudo,migrarEvidencias,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,importarPendencias,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,salvarRascunho,limparRascunho,copiarDiaAnterior,vincularPendencia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,editarLegenda,fecharAte,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,importarPonto,gravarPonto}).map(([k,f])=>[k,S(f)]));
   // ---- Sugestões: textos já usados, do mais frequente ao menos; locais e pessoas para completar
   async function vocabulario(){
     const m=new Map(),loc=new Map(),pes=new Map(),soma=(x,v)=>{if(v)x.set(v,(x.get(v)||0)+1)};
@@ -1391,7 +1491,7 @@ function makeApp(store,now=()=>Date.now()){
     return{abertos:l.filter(x=>x.atraso).map(x=>x.dia),naoEnviados:l.filter(x=>x.sit==='fechado'&&x.n&&x.dia<s.hoje).map(x=>x.dia)};
   }
   const versoes=async id=>((await store.get('config','versoes-'+id))||{lista:[]}).lista;
-  return{store,log,audit,getConfig,setConfig,AUS,feriado,motivoPublico,planoFechamento,fecharAte,prazoDesfazer,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,versoes,FORMATOS,tipoDe,tamTxt,miniatura,guardarMiniatura,conteudo,editarLegenda,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
+  return{store,log,audit,eml,importarPonto,gravarPonto,pontoDoDia,pontoInfo,foraDoHorario,durTxt,getConfig,setConfig,AUS,feriado,motivoPublico,planoFechamento,fecharAte,prazoDesfazer,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,versoes,FORMATOS,tipoDe,tamTxt,miniatura,guardarMiniatura,conteudo,editarLegenda,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
     anexar,removerEv,evDe,iniciar,useDir,setDir,flush,status,verificarPasta,restaurar,exportarTudo,importarTudo,vazio,painel,painelHtml,migrarEvidencias,diagnosticarPasta,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,ultimoBackup,buscarTudo,envioDoDia,importarPendencias,pendencias,pendenciasTodas,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,registroDoDia,emailDoDia,dossie,diasAbertos,itensDoDia,ultimoSelado,atividadesDiaAnterior,verificarSelos,buscar,indicadores,exportarCsv,relatorioHtml,auditoria,getRascunho,salvarRascunho,limparRascunho,resumoSelo,copiarDiaAnterior,documentosAbertos,vincularPendencia,...seguro};
 }
 return{sha256,canon,dayKey,weekday,brDate,sealOf,verifyChain,auditEntry,verifyAudit,memStore,idbStore,makeApp,DEF,VERSAO_APP};
