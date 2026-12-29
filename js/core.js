@@ -144,7 +144,7 @@ async function planilha(abas){
     const o=v&&typeof v==='object'?v:{v},ref=letra(c)+(r+1),s=o.s?' s="'+o.s+'"':'';
     if(o.v===null||o.v===undefined||o.v==='')return o.s?'<c r="'+ref+'"'+s+'/>':'';
     if(o.s===E.data)return'<c r="'+ref+'"'+s+'><v>'+Math.round(Date.parse(o.v+'T00:00:00Z')/864e5+25569)+'</v></c>';
-    return typeof o.v==='number'?'<c r="'+ref+'"'+s+'><v>'+o.v+'</v></c>':'<c r="'+ref+'"'+s+' t="inlineStr"><is><t xml:space="preserve">'+xmlE(o.v).slice(0,32000)+'</t></is></c>';
+    return typeof o.v==='number'?'<c r="'+ref+'"'+s+'><v>'+o.v+'</v></c>':'<c r="'+ref+'"'+s+' t="inlineStr"><is><t xml:space="preserve">'+xmlE(String(o.v).slice(0,32000))+'</t></is></c>';
   };
   abas.forEach((a,i)=>{
     const n=i+1,nome="'"+a.nome.replace(/'/g,"''")+"'";tipos.push(['/xl/worksheets/sheet'+n+'.xml','application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml']);wbR.push(['rId'+n,'worksheet','worksheets/sheet'+n+'.xml']);
@@ -208,6 +208,11 @@ function lerMsg(u){
   let enviado=null;const pr=raiz.get('__PROPERTIES_VERSION1.0');if(pr){const b=ler(pr),v=new DataView(b.buffer);for(let i=32;i+16<=b.length;i+=16)if([0x00390040,0x0e060040].includes(v.getUint32(i,true))){const t=Number(v.getBigUint64(i+8,true)/10000n)-11644473600000;if(t>0&&(!enviado||v.getUint32(i,true)===0x00390040))enviado=new Date(t).toISOString()}}
   return{assunto:prop('0037'),corpo,enviado};
 }
+// Texto de arquivo: Unicode com marca, UTF-8 ou, se não for UTF-8 válido, o ANSI do Windows.
+function texto8(u){
+  if(u[0]===255&&u[1]===254)return new TextDecoder('utf-16le').decode(u);if(u[0]===254&&u[1]===255)return new TextDecoder('utf-16be').decode(u);
+  try{return new TextDecoder('utf-8',{fatal:true}).decode(u)}catch(e){return new TextDecoder('windows-1252').decode(u)}
+}
 const semHtml=h=>h.replace(/<(style|script|head)[\s\S]*?<\/\1>/gi,'').replace(/\r?\n/g,' ').replace(/<br\s*\/?>|<\/(p|div|tr|li|h\d)>/gi,'\n').replace(/<li[^>]*>/gi,'- ').replace(/<[^>]+>/g,'').replace(/&nbsp;/g,' ').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#(\d+);/g,(_,n)=>String.fromCodePoint(Math.min(+n,0x10ffff))).replace(/&amp;/g,'&');
 function lerEml(u){
   const lat=b=>{let s='';for(let i=0;i<b.length;i+=8192)s+=String.fromCharCode.apply(null,b.subarray(i,i+8192));return s},dec=(s,cs)=>{const b=Uint8Array.from(s,c=>c.charCodeAt(0)&255);try{return new TextDecoder(cs||'utf-8').decode(b)}catch(e){return new TextDecoder('windows-1252').decode(b)}};
@@ -219,7 +224,7 @@ function lerEml(u){
     if(cte==='base64')try{c=atob(c.replace(/[^A-Za-z0-9+/=]/g,''))}catch(e){return null}else if(cte==='quoted-printable')c=c.replace(/=\r?\n/g,'').replace(/=([0-9a-f]{2})/gi,(_,x)=>String.fromCharCode(parseInt(x,16)));
     c=dec(c,cs);const html=/html/i.test(ct);return{html,t:html?semHtml(c):c}};
   const s=lat(u),p=parte(s),t=texto(s),q=Date.parse(p.h('Date'));if(!p.h('Subject')&&!p.h('From'))throw new Error('Arquivo .eml inválido.');
-  return{assunto:palavra(p.h('Subject')),corpo:t?t.t:'',enviado:isNaN(q)?null:new Date(q).toISOString()};
+  return{assunto:palavra(/[\x80-\xff]/.test(p.h('Subject'))?texto8(Uint8Array.from(p.h('Subject'),c=>c.charCodeAt(0))):p.h('Subject')),corpo:t?t.t:'',enviado:isNaN(q)?null:new Date(q).toISOString()};
 }
 const MESX=['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
 const SEMX=['domingo','segunda','terça','quarta','quinta','sexta','sábado'];
@@ -247,7 +252,9 @@ function lerCorpoAntigo(c){
     const l=cru.replace(/^[ >\t]+/,'').trimEnd();if(!l)continue;
     if(/^tarefas?\s+(a|à)\s+(realizar|fazer)/i.test(l)){alvo=tarefas;ult=null;continue}
     if(/^(at\.?|att\.?|atenciosamente|abs\.?|grato)[.,]?\s*$/i.test(l))break;
-    const b=/^[-–—•·]\s*(.+)$/.exec(l),s=/^(?:[*▪§]|o(?=\s))\s*(.+)$/.exec(l);
+    if(!/[\p{L}\d]/u.test(l))continue; // linha de traços
+    // O marcador "o" do Outlook vem com tabulação; com um espaço só, é o artigo "o" de uma frase.
+    const b=/^[-–—•·]\s*(.+)$/.exec(l),s=/^(?:[*▪§]\s*|o(?:\t|\s{2,}))(.+)$/.exec(l);
     if(b){ult={texto:b[1].trim(),sub:[]};alvo.push(ult)}else if(s&&ult)ult.sub.push(s[1].trim());
     else if(s){ult={texto:s[1].trim(),sub:[]};alvo.push(ult)}
     else if(ult)ult.texto+=' '+l.trim();
@@ -256,7 +263,7 @@ function lerCorpoAntigo(c){
   return{itens,tarefas};
 }
 
-const VERSAO_APP='2.1.0';
+const VERSAO_APP='2.1.1';
 const DEF={id:'main',nome:'',
   para:[],
   cc:[],
@@ -429,12 +436,18 @@ function makeApp(store,now=()=>Date.now()){
     await store.lote([['activities',n],['config',{...v,lista:[...v.lista,{ate:new Date(now()).toISOString(),dados:a}]}]]);
     await log('atividade.editar',{id,campos,antes:await sha256(canon(a))});await mark(a.diaRef);return n;
   }
+  // Pendência volta a ficar em aberto. Tarefa repetida não é reaberta lá: a próxima ocorrência já existe.
+  function semBaixa(p){
+    const n={...p,baixa:null,baixaEm:null,atividadeId:null,atualizadoEm:new Date(now()).toISOString()};
+    if(p.eraLa&&!p.repete){n.status=p.eraLa;n.sujo=true;n.reaberta=true}
+    delete n.eraLa;if(n.origem&&!n.noTarefas)n.sujo=true;return n;
+  }
   async function excluir(id){
     const a=await store.get('activities',id);if(!a)throw new Error('Atividade inexistente.');
     await checkOpen(a.diaRef);
     // Atividade criada por baixa: a pendência volta a ficar em aberto, para não sumir das duas listas.
     const reabertas=(await store.all('pendings')).filter(p=>p.atividadeId===id);
-    const evid=await apagarAtividade(a,reabertas.map(p=>['pendings',{...p,baixa:null,baixaEm:null,atividadeId:null}]));
+    const evid=await apagarAtividade(a,reabertas.map(p=>['pendings',semBaixa(p)]));
     await log('atividade.excluir',{id,evidencias:evid.map(e=>({id:e.id,hash:e.hash})),reabertas:reabertas.map(p=>p.id)});await mark(a.diaRef);
     return{reabertas:reabertas.length,evidencias:evid.length};
   }
@@ -464,7 +477,7 @@ function makeApp(store,now=()=>Date.now()){
     return null;
   }
   const PSTAT=['todo','doing','done'];
-  const isDia=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&new Date(s+'T12:00:00Z').toISOString().slice(0,10)===s;
+  const isDia=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&!isNaN(Date.parse(s+'T12:00:00Z'))&&new Date(s+'T12:00:00Z').toISOString().slice(0,10)===s;
   function validarImport(o){
     const fatal=m=>({ok:false,erro:m});
     if(!o||typeof o!=='object'||Array.isArray(o))return fatal('O arquivo não é um JSON de backup válido.');
@@ -645,10 +658,7 @@ function makeApp(store,now=()=>Date.now()){
     const p=await store.get('pendings',id);
     if(!p||!p.baixa)throw new Error('Pendência sem baixa.');
     await checkOpen(p.baixa);
-    const n={...p,baixa:null,baixaEm:null,atividadeId:null,atualizadoEm:new Date(now()).toISOString()};
-    // Tarefa repetida não é reaberta lá: a próxima ocorrência já existe.
-    if(p.eraLa&&!p.repete){n.status=p.eraLa;n.sujo=true;n.reaberta=true}
-    delete n.eraLa;if(n.origem&&!n.noTarefas)n.sujo=true;
+    const n=semBaixa(p);
     const a=p.atividadeId&&await store.get('activities',p.atividadeId);
     const evid=a?await apagarAtividade(a,[['pendings',n]]):[];
     if(!a)await store.put('pendings',n);
@@ -864,7 +874,7 @@ function makeApp(store,now=()=>Date.now()){
     const ev=(await store.all('evidences')).filter(e=>e.diaRef===k).sort(byTime);
     const aus=(await store.get('config','ausencia-'+k))||null;
     const envio=(await store.get('config','envio-'+k))||null;
-    const bai=(await store.all('pendings')).filter(p=>p.baixa===k&&!p.excluida);
+    const bai=(await store.all('pendings')).filter(p=>p.baixa===k);
     return{dia:k,sealed:sealed||null,acts,ev,aus,envio,bai,cfg:await getConfig()};
   }
   // "08:12" ou "08:12 às 08:40", quando há duração.
@@ -1288,7 +1298,6 @@ function makeApp(store,now=()=>Date.now()){
     await flush();
     return{atividades:o.atividades.length,evidencias:o.evidencias.length,selos:o.selos.length,pendencias:o.pendencias.length,semConteudo};
   }
-  // ---- Painel gerencial (somente números e categorias; nunca o texto das atividades)
   // ---- Migração: mover o conteúdo das fotos para a área própria (uma vez, na abertura)
   async function migrarEvidencias(){
     let n=0;
@@ -1808,8 +1817,9 @@ function makeApp(store,now=()=>Date.now()){
   // Pacote deste aparelho: textos e índices. O conteúdo das evidências nunca vai.
   async function pacote(){
     const ap=await aparelho();if(!ap)throw new Error('Ligue os aparelhos primeiro.');
-    const s=await estado(),lim=({gravada,...e})=>({...e,ap:e.ap||ap.uid,apNome:e.apNome||ap.nome}),v=[...s.V.values()];
-    const d={principal:ap.principal,atividades:[...s.A.values()],versoes:v,evidencias:[...s.E.values()].map(lim),selos:[...s.D.values()],pendencias:[...s.P.values()].map(({fotos,...p})=>({...p,fotos:[]})),extras:[...s.X.values()],ajustes:[...s.C],sobras:[...s.S.values()].map(x=>({...x,evs:(x.evs||[]).map(lim)})),antigos:[...s.N.values()],destaques:[...s.Q.keys()].sort(),
+    const s=await estado(),H=await hashes(s),mudei={},lim=({gravada,...e})=>({...e,ap:e.ap||ap.uid,apNome:e.apNome||ap.nome}),v=[...s.V.values()];
+    for(const c of await store.all('config'))if(/^sync-base-/.test(c.id)){const m={};for(const k in c.m)if(H.get(k)!==c.m[k])m[k]=c.m[k];mudei[c.id.slice(10)]=m}
+    const d={principal:ap.principal,mudei,atividades:[...s.A.values()],versoes:v,evidencias:[...s.E.values()].map(lim),selos:[...s.D.values()],pendencias:[...s.P.values()].map(({fotos,...p})=>({...p,fotos:[]})),extras:[...s.X.values()],ajustes:[...s.C],sobras:[...s.S.values()].map(x=>({...x,evs:(x.evs||[]).map(lim)})),antigos:[...s.N.values()],destaques:[...s.Q.keys()].sort(),
       resolvidos:((await store.get('config','sync-resolvidos'))||{m:{}}).m,resolvidas:((await store.get('config','sync-resolvidas'))||{m:{}}).m};
     return{app:'registro-trabalhos',tipo:'aparelho',versao:1,aparelho:{uid:ap.uid,nome:ap.nome},geradoEm:new Date(now()).toISOString(),sha:await sha256(canon(d)),dados:d};
   }
@@ -1878,8 +1888,8 @@ function makeApp(store,now=()=>Date.now()){
       s.A.delete(a.id);s.V.delete(a.id);evs.forEach(e=>s.E.delete(e.id));
     }
     // 3. Comparação de três pontas: o daqui, o de lá e o último estado em que os dois concordaram.
-    const HL=await hashes(s),HT=await hashes(T),base={},conf=[];
-    for(const k of new Set([...HT.keys(),...Object.keys(B)])){
+    const HL=await hashes(s),HT=await hashes(T),base={},conf=[],delesobre=(d.mudei&&typeof d.mudei==='object'&&d.mudei[ap.uid])||{},preferido=d.principal||(!ap.principal&&de.uid>ap.uid);
+    for(const k of new Set([...HT.keys(),...Object.keys(B),...Object.keys(delesobre)])){
       if(pular.has(k))continue;
       const t=k[0],id=k.slice(2),L=HL.get(k),R=HT.get(k),b=B[k],M={a:'A',e:'E',p:'P',x:'X',c:'C',n:'N',q:'Q'}[t];
       // Aparelho em versão anterior à 2.1 não manda estes dois: a falta não quer dizer que apagou.
@@ -1902,20 +1912,23 @@ function makeApp(store,now=()=>Date.now()){
       if(!R){
         // Apagar o histórico importado vale só para o aparelho onde foi apagado.
         if(t==='n')continue;
-        if(t==='q'){if(L!==undefined&&L===b){s.Q.delete(id);r.alteradas++}continue}
-        if(L!==undefined&&L===b){
+        if(t==='q'){if(L!==undefined&&(L===b||delesobre[k]===L)){s.Q.delete(id);r.alteradas++}continue}
+        if(L!==undefined&&(L===b||delesobre[k]===L)){
           if(t==='a'){s.A.delete(id);s.V.delete(id)}else if(t==='e'){s.E.delete(id);apagarBytes.push(id)}else s[M].delete(id);
           r.apagadas++;
         }
         continue;
       }
       if(L===undefined){if(b===undefined||R!==b)usar();else guardar();continue}
-      if(R===b){guardar();continue}
+      // Mesmo dia importado de arquivos diferentes: fica o envio mais recente nos dois aparelhos.
+      if(t==='n'){const x=T.N.get(id).enviadoEm||'',y=s.N.get(id).enviadoEm||'';if(x>y||(x===y&&R>L))usar();else guardar();continue}
+      // Quem mudou depois de ver o valor do outro vence. Se os dois mudaram assim, vale o do principal.
+      const ele=delesobre[k]===L,eu=R===b;
+      if(ele&&(!eu||preferido)){usar();continue}
+      if(eu){guardar();continue}
       if(b===L||(d.resolvidos||{})[k]===L){usar();continue}
       if(meusRes[k]===R){guardar();continue}
       if(t==='c'||t==='x'){if(d.principal)usar();else guardar();continue}
-      // Mesmo dia importado de arquivos diferentes: fica o envio mais recente nos dois aparelhos.
-      if(t==='n'){const x=T.N.get(id).enviadoEm||'',y=s.N.get(id).enviadoEm||'';if(x>y||(x===y&&R>L))usar();else guardar();continue}
       conf.push({k,uid:de.uid,nome:de.nome,tipo:t,meu:t==='a'?s.A.get(id):s[M].get(id),outro:T[M].get(id),outraVersao:t==='a'?T.V.get(id)||null:undefined,hash:R});if(b!==undefined)base[k]=b;
     }
     if(r.apagadas>20&&!op.confirmado)throw new Error('O outro aparelho apagou '+r.apagadas+' registros de uma vez. Por segurança, nada foi juntado. Confira se ele foi limpo ou restaurado.');
@@ -2005,11 +2018,12 @@ function makeApp(store,now=()=>Date.now()){
     r.evolucao=[...b].sort((x,y)=>x[0]<y[0]?-1:1).map(([k,v])=>({rotulo:porMes?MA[+k.slice(5,7)-1]+'/'+k.slice(2,4):porDia?SEMX[semana(k)].slice(0,3)+' '+curto(k):curto(k<de?de:k)+' a '+curto(somaD(k,6)>ate?ate:somaD(k,6)),...v}));
     const d=r.dias={registro:0,fechados:0,enviados:0,semRegistro:0,justificados:0,feriados:0,ausencias:{}};
     for(let k=de;k<=ate&&k<=hoje;k=somaD(k,1)){const x=s.de(k);if(x.n)d.registro++;if(x.sit==='fechado'||x.sit==='enviado')d.fechados++;if(x.sit==='enviado')d.enviados++;if(x.feriado&&semana(k)%6)d.feriados++;
-      if(x.sit==='ausente'){const m=pessoal?x.motivo:motivoPublico(x.motivo);d.ausencias[m]=(d.ausencias[m]||0)+1}else if(x.sit==='vazio'&&x.util&&k<hoje){if(x.justificativa)d.justificados++;else d.semRegistro++}}
+      if(x.sit==='ausente'){if(x.corrigida)continue;const m=pessoal?x.motivo:motivoPublico(x.motivo);d.ausencias[m]=(d.ausencias[m]||0)+1}else if(x.sit==='vazio'&&x.util&&k<hoje){if(x.justificativa)d.justificados++;else d.semRegistro++}}
     r.envio={mesmo:0,um:0,mais:0,nao:0};const comEv=new Set(rows.filter(a=>a.evidencias).map(a=>a.diaRef));d.semEvidencia=new Set(rows.map(a=>a.diaRef)).size-comEv.size;
     const envs=new Map((await store.all('config')).filter(x=>String(x.id).startsWith('envio-')).map(x=>[x.dia,x.enviadoEm]));
     for(const k of new Set(rows.filter(a=>a.selado).map(a=>a.diaRef))){const e=envs.get(k),g=e?diffDias(k,dayKey(Date.parse(e))):null;r.envio[g===null?'nao':g<1?'mesmo':g===1?'um':'mais']++}
-    const pn=(await store.all('pendings')).filter(p=>!p.excluida),bx=pn.filter(p=>p.baixa&&no(p.baixa)),cp=bx.filter(p=>p.prazo),ab=pn.filter(pendente),criada=p=>dayKey(Date.parse(p.importadoEm)),vida=bx.filter(p=>p.importadoEm&&criada(p)<=p.baixa).map(p=>diffDias(criada(p),p.baixa));
+    // Resolvida continua contada mesmo se depois for apagada no Tarefas-App.
+    const pn=await store.all('pendings'),bx=pn.filter(p=>p.baixa&&no(p.baixa)),cp=bx.filter(p=>p.prazo),ab=pn.filter(pendente),criada=p=>dayKey(Date.parse(p.importadoEm)),vida=bx.filter(p=>p.importadoEm&&criada(p)<=p.baixa).map(p=>diffDias(criada(p),p.baixa));
     r.pendencias={resolvidas:bx.length,noPrazo:cp.filter(p=>p.baixa<=p.prazo).length,atrasadas:cp.filter(p=>p.baixa>p.prazo).length,semPrazo:bx.length-cp.length,abertas:ab.length,vencidas:ab.filter(p=>p.prazo&&p.prazo<hoje).length,media:vida.length?Math.round(vida.reduce((a,x)=>a+x,0)/vida.length*10)/10:null,lista:bx.sort((x,y)=>x.baixa<y.baixa?-1:1).map(p=>({titulo:p.titulo,prazo:p.prazo||null,baixa:p.baixa,doc:p.docRef||'',ok:p.prazo?p.baixa<=p.prazo:null}))};
     const docs=new Map();for(const a of rows)for(const x of docsTxt(a))docs.set(x,(docs.get(x)||0)+1);r.documentos=[...docs].sort((x,y)=>y[1]-x[1]);
     const vista=a=>({id:a.id,dia:a.diaRef,hora:periodo(a),registro:dataHora(a.criadoEm),texto:a.texto,categoria:a.categoria,status:a.status,docs:docsTxt(a).join(', '),comp:complemento(a),min:a.duracao||null,evidencias:a.evidencias,retroativo:!!a.retroativo,retifica:!!a.retificaId,fechado:a.selado,destaque:!!des[a.id],fora:pessoal?foraDoHorario(a,cfg):null});
@@ -2080,20 +2094,31 @@ function makeApp(store,now=()=>Date.now()){
   }
   // ==== E-mails antigos: histórico separado, só para consulta ====
   async function lerEmailsAntigos(arquivos){
-    const por=new Map(),ign=[];
+    const cand=new Map(),por=new Map(),mudar=[],ign=[],igual=(a,b)=>canon([a.itens,a.tarefas])===canon([b.itens,b.tarefas]),rec=(a,b)=>(a.enviadoEm||'')<(b.enviadoEm||'')?1:-1,env=x=>x.enviadoEm?dayKey(Date.parse(x.enviadoEm)):null;
     for(const f of arquivos){
       let l;try{
         const u=f.bytes;if(u[0]===0xd0&&u[1]===0xcf)l=separarEmails(lerMsg(u));
-        else{const t=new TextDecoder().decode(u.subarray(0,4000));l=separarEmails(/^(received|from|to|subject|mime-version|date|x-[\w-]+|message-id|return-path|content-type|cc|thread-[\w]+):/im.test(t)&&/\.eml$/i.test(f.nome)?lerEml(u):{assunto:'',enviado:null,corpo:new TextDecoder().decode(u)})}
+        else{const t=texto8(u);l=separarEmails(/\.eml$/i.test(f.nome)&&/^(received|from|to|subject|mime-version|date|x-[\w-]+|message-id|return-path|content-type|cc|thread-[\w]+):/im.test(t.slice(0,4000))?lerEml(u):{assunto:'',enviado:null,corpo:t})}
       }catch(e){ign.push(f.nome+': '+e.message);continue}
       let n=0;for(const e of l){
-        const a=lerAssunto(e.assunto||'');if(!a)continue;const c=lerCorpoAntigo(e.corpo);if(!c.itens.length)continue;n++;
-        const docs=[...new Set([...e.corpo.matchAll(/\b(RO|DC|POP)\s*(?:n[º°o.]*\s*)?(\d[\d./-]*\d|\d)/gi)].map(m=>m[1].toUpperCase()+' '+m[2]))],x={id:'antigo-'+a.dia,tipo:'antigo',dia:a.dia,jornada:a.jornada,assunto:e.assunto,enviadoEm:e.enviado,itens:c.itens,tarefas:c.tarefas,docs,arquivo:f.nome,...(a.semanaErrada?{conferir:true}:{})},v=por.get(a.dia);
-        // Mesmo dia mais de uma vez: fica o envio mais recente.
-        if(!v||(x.enviadoEm||'')>(v.enviadoEm||''))por.set(a.dia,{...x,...(v?{repetido:true}:{})});else v.repetido=true;
+        const as=e.assunto||'',a=lerAssunto(as);
+        if(!a){if(/trabalhos?\s+realizados?/i.test(as)){n++;ign.push('"'+as.slice(0,90)+'": a data do assunto não existe ou não foi reconhecida')}continue}
+        const c=lerCorpoAntigo(e.corpo),marcado=c.itens.some(i=>!i.solta);n++;
+        // Resposta de outra pessoa ("Ok, obrigada") tem o mesmo assunto, mas não é o registro do dia.
+        if(!c.itens.length||(!marcado&&/^\s*(res|re|enc|fw|fwd)\s*:/i.test(as))){if(!c.itens.length)ign.push(brDate(a.dia)+': e-mail sem atividades reconhecidas');continue}
+        const docs=[...new Set([...e.corpo.matchAll(/\b(RO|DC|POP)\s*(?:n[º°o.]*\s*)?(\d[\d./-]*\d|\d)/gi)].map(m=>m[1].toUpperCase()+' '+m[2]))];
+        if(!cand.has(a.dia))cand.set(a.dia,[]);
+        cand.get(a.dia).push({id:'antigo-'+a.dia,tipo:'antigo',dia:a.dia,jornada:a.jornada,assunto:as,enviadoEm:e.enviado,itens:c.itens,tarefas:c.tarefas,docs,arquivo:f.nome,...(a.semanaErrada?{conferir:true}:{})});
       }
       if(!n)ign.push(f.nome+': nenhum e-mail com o assunto "Trabalhos Realizados" e data');
     }
+    for(const[dia,todos]of cand){
+      const m=todos.filter(x=>x.itens.some(i=>!i.solta)),l=[];for(const x of(m.length?m:todos).sort(rec))if(!l.some(y=>igual(x,y)))l.push(x);
+      const fica=l.find(x=>env(x)===dia)||l[0];por.set(dia,todos.length>1?{...fica,repetido:true}:fica);
+      // Conteúdo diferente com a mesma data: se foi enviado em outro dia, a data do assunto não foi trocada.
+      for(const x of l)if(x!==fica){if(env(x)&&env(x)!==dia)mudar.push(x);else ign.push(brDate(dia)+': há outro e-mail com conteúdo diferente no mesmo dia. Ficou o mais recente')}
+    }
+    for(const x of mudar){const k=env(x),v=por.get(k);if(!v)por.set(k,{...x,id:'antigo-'+k,dia:k,conferir:true});else if(!igual(v,x))ign.push('Enviado em '+brDate(k)+' com o assunto de '+brDate(x.dia)+': os dois dias já têm e-mail. Não foi aproveitado')}
     return{dias:[...por.values()].sort((a,b)=>a.dia<b.dia?-1:1),ignorados:ign};
   }
   async function importarAntigos(dias){
@@ -2104,7 +2129,7 @@ function makeApp(store,now=()=>Date.now()){
   const antigos=async()=>(await store.all('documents')).filter(x=>x.tipo==='antigo').sort((a,b)=>a.dia<b.dia?1:-1);
   async function apagarAntigos(){const l=await antigos();await store.lote(l.map(x=>['documents',null,x.id]));await log('antigos.apagar',{total:l.length});await flush();return l.length}
   const versoes=async id=>((await store.get('config','versoes-'+id))||{lista:[]}).lista;
-  return{store,log,audit,configurarProtecao,travaInfo,conferirPin,trocarPin,ajustarTrava,removerProtecao,temCifra,ehCifrado,lacrar,abrirTexto,backupNaPasta,backupSemanal,guarda,aparelho,ativarSync,desativarSync,trocarPrincipal,pacote,mesclar,conflitos,resolverConflito,sobras,resolverSobra,outrosAparelhos,criarPendencia,editarPendencia,moverPendencia,excluirPendencia,saidaTarefas,confirmarSaida,paraEnviar,pedidosTarefas,proximaData,resumoDen,eml,importarPonto,gravarPonto,pontoDoDia,pontoInfo,foraDoHorario,durTxt,getConfig,setConfig,AUS,feriado,motivoPublico,planoFechamento,fecharAte,prazoDesfazer,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,versoes,FORMATOS,tipoDe,tamTxt,miniatura,guardarMiniatura,conteudo,editarLegenda,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
+  return{store,log,audit,configurarProtecao,travaInfo,conferirPin,trocarPin,ajustarTrava,removerProtecao,temCifra,ehCifrado,lacrar,abrirTexto,backupNaPasta,backupSemanal,guarda,aparelho,ativarSync,desativarSync,trocarPrincipal,pacote,mesclar,conflitos,resolverConflito,sobras,resolverSobra,outrosAparelhos,criarPendencia,editarPendencia,moverPendencia,excluirPendencia,saidaTarefas,confirmarSaida,paraEnviar,pedidosTarefas,proximaData,resumoDen,eml,importarPonto,gravarPonto,pontoDoDia,pontoInfo,foraDoHorario,getConfig,setConfig,AUS,feriado,motivoPublico,planoFechamento,fecharAte,prazoDesfazer,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,versoes,FORMATOS,tipoDe,tamTxt,miniatura,guardarMiniatura,conteudo,editarLegenda,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
     anexar,removerEv,evDe,iniciar,useDir,setDir,flush,status,verificarPasta,restaurar,exportarTudo,importarTudo,vazio,migrarEvidencias,diagnosticarPasta,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,ultimoBackup,buscarTudo,envioDoDia,importarPendencias,pendencias,pendenciasTodas,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,registroDoDia,emailDoDia,dossie,diasAbertos,itensDoDia,ultimoSelado,atividadesDiaAnterior,verificarSelos,buscar,exportarCsv,relatorioPdf,relatorio,relatorioXlsx,relatorioPptx,periodoDe,vizinho,destacar,destaques,numerosDe,horasTxt,lerEmailsAntigos,importarAntigos,antigos,apagarAntigos,auditoria,getRascunho,salvarRascunho,limparRascunho,resumoSelo,copiarDiaAnterior,documentosAbertos,vincularPendencia,...seguro};
 }
 return{lerMsg,lerEml,separarEmails,lerAssunto,lerCorpoAntigo,sha256,canon,dayKey,weekday,brDate,sealOf,verifyChain,auditEntry,verifyAudit,memStore,idbStore,makeApp,DEF,VERSAO_APP};

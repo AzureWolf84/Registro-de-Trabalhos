@@ -1,5 +1,15 @@
 # Histórico de versões
 
+## 2.1.1 (2026-12-28)
+Auditoria completa do app. Correções:
+- Aparelhos: alteração feita em um registro recém-recebido podia não voltar ao aparelho de origem, ou aparecer como conflito sem ser.
+- Excluir a atividade criada por uma baixa devolve a pendência à lista, também quando ela tinha sido concluída no Tarefas-App.
+- Relatório e dossiê continuam contando a pendência resolvida que depois foi apagada no Tarefas-App.
+- Ausência anulada por correção não conta mais como ausência no relatório.
+- E-mails antigos: e-mail com data impossível no assunto é avisado; dois dias com a mesma data no assunto são separados pela data de envio; resposta de terceiros não toma o lugar do registro; frase iniciada por "o" não vira subitem; textos em ANSI e Unicode são lidos.
+- Tarefa com prazo impossível no backup é recusada sozinha, sem impedir a importação das outras.
+- Planilha válida mesmo com texto muito longo. Campo do arquivo de backup com nome para leitor de tela.
+
 ## 2.1.0 (2026-12-28)
 - E-mails antigos e entregas relevantes passam entre os aparelhos ligados. A sincronização continua desligada de fábrica.
 - Mesmo dia importado de arquivos diferentes: fica o envio mais recente nos dois aparelhos.
