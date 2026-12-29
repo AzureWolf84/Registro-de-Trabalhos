@@ -1,5 +1,12 @@
 # Histórico de versões
 
+## 1.12.0 (2026-12-28)
+- Ligação com o Tarefas-App no mesmo navegador, só para as categorias escolhidas. Em navegadores diferentes, por arquivo.
+- Criar, editar e mover pendências aqui. Na baixa, o app pergunta se conclui também no Tarefas-App.
+- Pendências em lista por prazo ou em quadro, com filtros. Atividade não concluída vira pendência ao fechar o dia.
+- No e-mail, escolha das pendências a cada envio. As concluídas no Tarefas-App não entram mais.
+- Aviso de pendências vencidas e do dia, e resumo para o Azure Den quando ele tem permissão.
+
 ## 1.11.0 (2026-12-28)
 - E-mail com resumo de uma linha e sem códigos técnicos, que ficam só no dossiê.
 - A cada envio: formato (tabela, tabela por categoria ou lista), tarefas, miniaturas e quais arquivos vão em anexo.

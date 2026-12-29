@@ -101,11 +101,11 @@ async function confirmarSelagem(k){
     +(p.vazios.length?'\n\nDias de trabalho sem registro'+(p.vazios.length>10?' (os 10 últimos de '+p.vazios.length+'; os demais ficam no Calendário)':'')+'. Escreva a justificativa ou deixe para depois:':'');
   const r=await perguntar({titulo:antes.length?'Fechar '+p.dias.length+' dias?':'Fechar '+RT.brDate(k)+'?',ok:antes.length?'Fechar '+p.dias.length+' dias':'Fechar o dia',texto:txt,campos:p.vazios.slice(-10).map(d=>({id:d,rotulo:curto(d)}))});
   if(!r)return false;
-  const f=await app.fecharAte(k,r===true?{}:r);cfg=await app.getConfig();
+  const f=await app.fecharAte(k,r===true?{}:r);cfg=await app.getConfig();await ligarTarefas(true);
   avisar(f.length>1?f.length+' dias fechados.':'Dia '+RT.brDate(k)+' fechado.',false,{rotulo:'Desfazer',fn:()=>desfazerFecho(k)});return true;
 }
 async function desfazerFecho(k){
-  try{const d=await app.desfazerFechamento(k);cfg=await app.getConfig();avisar(d.length>1?d.length+' dias reabertos.':'Dia '+RT.brDate(k)+' reaberto.');await re(atual)}catch(e){avisar(e.message,true)}
+  try{const d=await app.desfazerFechamento(k);cfg=await app.getConfig();await ligarTarefas(true);avisar(d.length>1?d.length+' dias reabertos.':'Dia '+RT.brDate(k)+' reaberto.');await re(atual)}catch(e){avisar(e.message,true)}
 }
 // Janela de período: férias, folgas e outras ausências, inclusive futuras.
 async function marcarPeriodo(){
@@ -389,7 +389,7 @@ V.hoje=async m=>{
   const retBy={};(await store.all('activities')).forEach(x=>{if(x.retificaId)retBy[x.retificaId]=x.id});
   const ausDia=await store.get('config','ausencia-'+dia),anuladaDia=await store.get('config','ausencia-anulada-'+dia),envio=await store.get('config','envio-'+dia);
   const ub=await app.ultimoBackup(),diasB=ub?(Date.now()-Date.parse(ub))/864e5:null,docsAb=await app.documentosAbertos(),pend=await app.pendencias(),atras=await app.diasPendentes();
-  await lerPonto();const ponto=await app.pontoDoDia(dia);
+  await lerPonto();await ligarTarefas();const ponto=await app.pontoDoDia(dia);
   const parc=await store.get('config','parcial-'+dia),prazo=sealed?await app.prazoDesfazer(dia):null,fer=app.feriado(dia),prevista=!lst.length&&!sealed&&!ausDia?(cfg.agenda||{})[dia]:null;
   const venc=pend.filter(p=>p.prazo&&p.prazo<hoje),ini=janela(dia,hoje),sem=await app.situacaoDias(ini,somaDias(ini,6)),jor=app.jornadaPara(dia,cfg);
   const nAtr=atras.abertos.length+atras.naoEnviados.length,AL=[];
@@ -401,6 +401,7 @@ V.hoje=async m=>{
   else if(fer&&!lst.length&&!sealed&&!ausDia)al('',(dia===hoje?'Hoje é feriado: ':'Feriado: ')+'<b>'+esc(fer)+'</b>.','<button class="b sec" id="bfer">Marcar feriado</button>');
   if(dia===hoje&&!sealed&&lst.length&&perto(jor))al('wa','O expediente termina às '+f2(faixa(jor)[1])+'. Feche o dia e envie o e-mail.');
   if(atras.abertos.length)al('wa',(atras.abertos.length===1?'Falta fechar o dia ':'Falta fechar '+atras.abertos.length+' dias, a começar por ')+RT.brDate(atras.abertos[0])+'.',atras.abertos[0]!==dia?`<button class="b sec" data-abrir="${atras.abertos[0]}">Abrir esse dia</button>`:'');
+  if(dia===hoje){const nv=venc.length,nh=pend.filter(p=>p.prazo===hoje).length;if(nv||nh)al(nv?'wa':'',(nv?(nv===1?'1 pendência vencida':nv+' pendências vencidas'):'')+(nv&&nh?' e ':'')+(nh?(nh===1?'1 vence hoje':nh+' vencem hoje'):'')+'.','<button class="b sec" data-ir="pend">Ver pendências</button>')}
   if(precisaAutorizar)al('wa','A pasta de backup precisa ser autorizada neste computador.','<button class="b" id="bauth">Autorizar pasta</button>');
   else if(!s.pasta&&window.showDirectoryPicker)al('','A pasta de backup ainda não foi escolhida neste aparelho.','<button class="b sec" data-ir="int">Escolher pasta</button>');
   else if(s.pasta&&(s.pendentes.length||s.erro))al('wa','Cópia na pasta atrasada em '+s.pendentes.length+' dia(s).','<button class="b sec" data-ir="int">Ver backup</button>');
@@ -511,28 +512,116 @@ V.hoje=async m=>{
   $('#tx').onkeydown=e=>{if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();$('#bg').click()}};
 };
 const PST={todo:'A fazer',doing:'Em andamento',done:'Concluída no tarefas app'};
+// ---- Tarefas-App no mesmo navegador: lê e grava direto no banco dele, só depois de escolhidas as categorias
+let tarefasAqui=null,tarLido=0,tarErro='';
+const canalTar=typeof BroadcastChannel==='function'?new BroadcastChannel('tarefas-app'):null;
+const ligado=()=>Array.isArray(cfg.tarefasCats);
+async function abrirTarefas(){
+  if(!indexedDB.databases||!(await indexedDB.databases()).some(d=>d.name==='tarefas-app'))return null;
+  let nova=false;
+  const d=await new Promise((res,rej)=>{const r=indexedDB.open('tarefas-app');r.onupgradeneeded=()=>{nova=true;r.transaction.abort()};r.onsuccess=()=>res(r.result);r.onerror=()=>nova?res(null):rej(r.error);r.onblocked=()=>rej(new Error('O Tarefas-App está ocupado.'))});
+  if(!d)return null;d.onversionchange=()=>d.close();
+  if(!d.objectStoreNames.contains('tasks')||!d.objectStoreNames.contains('categories')){d.close();return null}
+  return d;
+}
+async function ligarTarefas(forcar=false){
+  if(modoSeguro||(!forcar&&Date.now()-tarLido<15000))return;tarLido=Date.now();
+  let d=null;
+  try{
+    d=await abrirTarefas();tarefasAqui=!!d;tarErro='';if(!d||!ligado())return;
+    const env=await app.paraEnviar();
+    // Ler e gravar na mesma transação: nada que o Tarefas-App grave nesse meio tempo é perdido.
+    const r=await new Promise((res,rej)=>{
+      const t=d.transaction(['tasks','categories'],env.length?'readwrite':'readonly'),o={puts:[],feitos:[]};
+      t.oncomplete=()=>res(o);t.onerror=t.onabort=()=>rej(t.error||new Error('Gravação interrompida no Tarefas-App.'));
+      const a=t.objectStore('tasks').getAll(),b=t.objectStore('categories').getAll();
+      b.onsuccess=()=>{try{o.tasks=a.result;o.categories=b.result;if(env.length){Object.assign(o,app.saidaTarefas(env,o.tasks,o.categories));o.puts.forEach(x=>t.objectStore('tasks').put(x))}}catch(e){t.abort();rej(e)}};
+    });
+    if(env.length)await app.confirmarSaida(env.filter(p=>r.feitos.includes(p.id)));
+    if(r.puts.length&&canalTar)canalTar.postMessage('changed');
+    const m=new Map(r.tasks.map(t=>[t.id,t]));r.puts.forEach(t=>m.set(t.id,t));
+    await app.importarPendencias({app:'tarefas-app',schemaVersion:1,tasks:[...m.values()],categories:r.categories},'',true);
+  }catch(e){tarErro=e.message}finally{if(d)d.close()}
+}
+if(canalTar)canalTar.onmessage=()=>{ligarTarefas(true).then(()=>{if((atual==='pend'||atual==='hoje')&&!ocupado())re(atual)}).catch(()=>{})};
+async function catsTarefas(){
+  const d=await abrirTarefas();if(!d)return null;
+  try{return await new Promise((res,rej)=>{const t=d.transaction(['tasks','categories']),a=t.objectStore('tasks').getAll(),b=t.objectStore('categories').getAll();t.oncomplete=()=>{const n=new Map(b.result.map(c=>[c.id,c.name.trim()])),q=new Map([...n.values()].map(x=>[x,0]));for(const x of a.result)if(!x.deletedAt&&x.status!=='done'){const k=n.get(x.categoryId)||'';q.set(k,(q.get(k)||0)+1)}res([...q].sort((x,y)=>x[0].localeCompare(y[0],'pt-BR')))};t.onerror=()=>rej(t.error)})}finally{d.close()}
+}
+// Nada entra sem escolha: as tarefas da casa ficam fora do registro de trabalho e do e-mail.
+async function escolherCats(){
+  const l=await catsTarefas()||[...new Set((await app.pendenciasTodas()).map(p=>p.categoria||''))].map(x=>[x,null]),at=new Set(cfg.tarefasCats||[]);for(const x of at)if(!l.some(y=>y[0]===x))l.push([x,null]);
+  const d=document.createElement('dialog');d.className='dlg';d.setAttribute('aria-labelledby','ct-t');
+  d.innerHTML='<form method="dialog"><h3 id="ct-t">Quais categorias entram aqui?</h3><p>Só as tarefas destas categorias aparecem no registro e no e-mail. Deixe de fora as pessoais.</p><div class="legs">'+(l.map((x,i)=>'<label class="op"><input type="checkbox" data-c="'+i+'"'+(at.has(x[0])?' checked':'')+'> <span>'+(x[0]?esc(x[0]):'<i>Sem categoria</i>')+(x[1]!==null?' <span class="mut">'+x[1]+' em aberto</span>':'')+'</span></label>').join('')||'<p class="mut">Nenhuma categoria encontrada.</p>')+'</div><div class="row"><button value="ok" class="pri">Salvar</button><button value="" class="sec">Cancelar</button></div></form>';
+  document.body.appendChild(d);d.showModal();
+  const ok=await new Promise(r=>d.onclose=()=>r(d.returnValue==='ok')),sel=[...d.querySelectorAll('[data-c]:checked')].map(x=>l[+x.dataset.c][0]);d.remove();
+  if(!ok)return false;cfg=await app.setConfig({tarefasCats:sel});await ligarTarefas(true);return true;
+}
+let fPend={t:'',c:'',o:'',s:''},vistaPend=(()=>{try{return localStorage.getItem('registro-trabalhos.pendVista')==='quadro'?'quadro':'lista'}catch(e){return'lista'}})();
+const ORI={'':'Tarefas-App',registro:'criada aqui',atividade:'atividade não concluída'};
 V.pend=async m=>{
-  const lst=await app.pendencias(),todas=await app.pendenciasTodas(),hoje=RT.dayKey(Date.now());
-  const comBaixa=todas.filter(p=>p.baixa&&!p.excluida).sort((a,b)=>b.baixa.localeCompare(a.baixa));
-  const concOrigem=todas.filter(p=>!p.excluida&&p.status==='done'&&!p.baixa).length,exc=todas.filter(p=>p.excluida).length;
-  m.innerHTML=`<h2>Pendências</h2><p class="mut">Importadas do tarefas app. A baixa fica neste registro e não altera o tarefas app.</p>
-  <div class="card"><label for="pf">Importar backup JSON do tarefas app</label><input type="file" id="pf" accept=".json,application/json"><div class="row"><button id="pb">Importar</button></div><p id="pr" class="mut"></p></div>
-  <div class="card"><b>A realizar (${lst.length})</b><table class="pilha">${lst.map(p=>`<tr><td>${esc(p.titulo)}<br><span class="mut">${p.categoria?esc(p.categoria)+' · ':''}${PST[p.status]}${p.checklist&&p.checklist.length?' · checklist '+p.checklist.filter(x=>x.feito).length+'/'+p.checklist.length:''}${p.fotos&&p.fotos.length?' · '+p.fotos.length+' foto(s)':''}</span>${p.checklist&&p.checklist.length?'<ul class="checklist">'+p.checklist.map(x=>'<li>'+(x.feito?'☑':'☐')+' '+esc(x.titulo)+'</li>').join('')+'</ul>':''}</td><td class="h">${p.prazo?RT.brDate(p.prazo):'sem prazo'}</td><td><input data-doc="${esc(p.id)}" aria-label="Documento vinculado" value="${esc(p.docRef||'')}" placeholder="RO 353" style="width:110px"></td><td><input type="date" max="${hoje}" value="${hoje}" aria-label="Data da baixa" data-d="${esc(p.id)}" style="width:auto"> <button data-b="${esc(p.id)}">Dar baixa</button></td></tr>`).join('')||'<tr><td class="mut">Nenhuma pendência em aberto.</td></tr>'}</table></div>
-  <div class="card"><b>Com baixa neste registro (${comBaixa.length})</b><table class="pilha">${comBaixa.map(p=>`<tr><td>${esc(p.titulo)}${p.checklist&&p.checklist.length?'<ul class="checklist">'+p.checklist.map(x=>'<li>'+(x.feito?'☑':'☐')+' '+esc(x.titulo)+'</li>').join('')+'</ul>':''}</td><td class="h">Feito ${RT.brDate(p.baixa)}</td><td><button data-u="${esc(p.id)}">Desfazer baixa</button></td></tr>`).join('')||'<tr><td class="mut">Nenhuma baixa registrada.</td></tr>'}</table></div>
-  <p class="mut">Concluídas no tarefas app e sem baixa aqui: ${concOrigem}. Excluídas no tarefas app: ${exc}. Elas continuam em aberto até você dar baixa aqui.</p>`;
-  const say=t=>{if($('#pr'))$('#pr').textContent=t},falha=e=>{say('Falha: '+e.message);avisar(e.message,true)};
+  await ligarTarefas();
+  const lst=await app.pendencias(),todas=await app.pendenciasTodas(),hoje=RT.dayKey(Date.now()),sem7=somaDias(hoje,7),envs=await app.paraEnviar();
+  const baixas=todas.filter(p=>p.baixa&&!p.excluida).sort((a,b)=>(b.baixaEm||b.baixa).localeCompare(a.baixaEm||a.baixa)),la=todas.filter(p=>!p.excluida&&!p.baixa&&p.status==='done');
+  const cats=[...new Set(lst.map(p=>p.categoria||''))].sort(),sit=p=>!p.prazo?'sem':p.prazo<hoje?'venc':p.prazo===hoje?'hoje':p.prazo<=sem7?'sete':'depois';
+  const cartao=p=>`<article class="pd${sit(p)==='venc'?' venc':''}" data-p="${esc(p.id)}" data-f="${esc((p.titulo+' '+(p.docRef||'')).toLowerCase())}" data-fc="${esc(p.categoria||'')}" data-fo="${esc(p.origem||'tarefas')}" data-fs="${sit(p)}"><div class="pd-t">${esc(p.titulo)}</div><div class="meta">${[p.prazo?`<span class="${sit(p)==='venc'?'bad':sit(p)==='hoje'?'wa':''}">${sit(p)==='venc'?'Venceu em ':'Prazo '}${RT.brDate(p.prazo)}</span>`:'Sem prazo',p.alta&&'<b>Prioridade alta</b>',p.categoria&&esc(p.categoria),p.docRef&&'<b>'+esc(p.docRef)+'</b>',p.repete&&'repete',p.checklist&&p.checklist.length&&'checklist '+p.checklist.filter(x=>x.feito).length+'/'+p.checklist.length,p.fotos&&p.fotos.length&&p.fotos.length+' foto(s)',ORI[p.origem||''],p.sujo&&'<span class="wa">falta enviar ao Tarefas-App</span>'].filter(Boolean).join(', ')}</div>
+    ${p.checklist&&p.checklist.length?`<details><summary>Ver checklist</summary><ul class="checklist">${p.checklist.map(x=>'<li>'+(x.feito?'☑':'☐')+' '+esc(x.titulo)+'</li>').join('')}</ul></details>`:''}
+    <div class="acoes"><button data-b>Dar baixa</button><button data-mv="${p.status==='doing'?'todo':'doing'}">${p.status==='doing'?'Voltar para A fazer':'Iniciar'}</button>${p.origem?'<button data-ed>Editar</button><button data-ex>Excluir</button>':'<button data-doc>'+(p.docRef?'Trocar documento':'Vincular documento')+'</button>'}</div></article>`;
+  const feita=p=>`<div class="rot"><span>${esc(p.titulo)}<br><span class="mut">${p.baixa?'Feito em '+RT.brDate(p.baixa):'Concluída no Tarefas-App'}${p.docRef?', '+esc(p.docRef):''}</span></span><span class="acoes">${p.baixa?`<button data-u="${esc(p.id)}">Desfazer baixa</button>`:`<button data-la="${esc(p.id)}">Registrar como atividade</button>`}</span></div>`;
+  const bloco=(t,l)=>l.length?`<section class="grupo"><h3 class="tit">${t} <span class="mut" data-n>${l.length}</span></h3>${l.map(cartao).join('')}</section>`:'';
+  const col=(t,s,l)=>`<section class="col" data-col="${s}"><h3 class="tit">${t} <span class="mut" data-n>${l.length}</span></h3>${l.map(cartao).join('')||'<p class="mut">Nada aqui.</p>'}</section>`;
+  m.innerHTML=`<div class="row" style="margin-top:0"><h2 style="margin:0 auto 0 0">Pendências</h2><button id="pn" class="pri">Nova pendência</button></div>
+  <section class="card filtros"><div><label for="ft">Buscar</label><input id="ft" type="search" value="${esc(fPend.t)}" placeholder="Título ou documento"></div><div><label for="fs">Prazo</label><select id="fs">${[['','Todos'],['venc','Vencidas'],['hoje','Vencem hoje'],['sete','Próximos 7 dias'],['depois','Depois'],['sem','Sem prazo']].map(([v,n])=>`<option value="${v}"${fPend.s===v?' selected':''}>${n}</option>`).join('')}</select></div><div><label for="fc">Categoria</label><select id="fc"><option value="">Todas</option>${cats.map(c=>`<option value="${esc(c||'-')}"${fPend.c===(c||'-')?' selected':''}>${esc(c||'Sem categoria')}</option>`).join('')}</select></div><div><label for="fo">Origem</label><select id="fo">${[['','Todas'],['tarefas','Tarefas-App'],['registro','Criadas aqui'],['atividade','Atividades não concluídas']].map(([v,n])=>`<option value="${v}"${fPend.o===v?' selected':''}>${n}</option>`).join('')}</select></div>
+  <div class="vista" role="group" aria-label="Visualização"><button id="vl" class="b sec" aria-pressed="${vistaPend==='lista'}">Lista por prazo</button><button id="vq" class="b sec" aria-pressed="${vistaPend==='quadro'}">Quadro</button></div></section>
+  <p id="pf-v" class="card mut" hidden>Nenhuma pendência com esses filtros.</p>
+  ${vistaPend==='quadro'?`<div class="quadro">${col('A fazer','todo',lst.filter(p=>p.status==='todo'))}${col('Em andamento','doing',lst.filter(p=>p.status==='doing'))}<section class="col" data-col="done"><h3 class="tit">Concluídas <span class="mut">últimos 14 dias</span></h3>${baixas.filter(p=>p.baixa>=somaDias(hoje,-14)).slice(0,15).map(feita).join('')||'<p class="mut">Arraste para cá ou use Dar baixa.</p>'}</section></div>`
+  :lst.length?bloco('Vencidas',lst.filter(p=>sit(p)==='venc'))+bloco('Vencem hoje',lst.filter(p=>sit(p)==='hoje'))+bloco('Próximos 7 dias',lst.filter(p=>sit(p)==='sete'))+bloco('Depois',lst.filter(p=>sit(p)==='depois'))+bloco('Sem prazo',lst.filter(p=>sit(p)==='sem')):'<p class="card mut">Nenhuma pendência em aberto. Crie uma, ou ligue o Tarefas-App logo abaixo.</p>'}
+  ${la.length?`<section class="card"><h3 class="tit">Concluídas no Tarefas-App, sem registro aqui (${la.length})</h3><p class="mut">Já não entram no e-mail. Registre como atividade as que você quer comprovar.</p>${la.slice(0,30).map(feita).join('')}</section>`:''}
+  ${vistaPend==='lista'&&baixas.length?`<section class="card"><details><summary>Com baixa (${baixas.length})</summary>${baixas.slice(0,60).map(feita).join('')}</details></section>`:''}
+  <section class="card"><h3 class="tit">Ligação com o Tarefas-App</h3>
+    ${tarefasAqui?(ligado()?`<p><b class="ok">Ligado.</b> Os dois apps se atualizam sozinhos neste navegador. Categorias: ${cfg.tarefasCats.map(x=>esc(x||'Sem categoria')).join(', ')||'nenhuma, só o que nasce aqui'}.</p>`:'<p>O Tarefas-App está neste navegador. Escolha quais categorias entram no registro para ligar os dois.</p>'):`<p>O Tarefas-App não foi aberto neste navegador${location.protocol==='file:'?', ou este é o arquivo .html':''}. Use os arquivos abaixo para levar e trazer.${ligado()?' Categorias: '+(cfg.tarefasCats.map(x=>esc(x||'Sem categoria')).join(', ')||'nenhuma')+'.':''}</p>`}${tarErro?`<p class="bad" role="alert">A última leitura falhou: ${esc(tarErro)}</p>`:''}
+    <div class="row"><button id="pc"${tarefasAqui&&!ligado()?' class="pri"':' class="sec"'}>${ligado()?'Trocar categorias':'Escolher categorias'}</button>${ligado()?'<button id="pd" class="sec">Desligar</button>':''}</div>
+    <details${tarefasAqui?'':' open'}><summary>Por arquivo</summary><label for="pf">Trazer: backup do Tarefas-App (JSON)</label><input type="file" id="pf" accept=".json,.txt,application/json,text/plain"><div class="row"><button id="pb">Importar</button></div><p class="mut" style="margin-bottom:0">Levar: ${envs.length?envs.length+' mudança(s) feitas aqui. No Tarefas-App, abra o arquivo em Importar backup.':'nenhuma mudança a enviar.'}</p>${envs.length?'<div class="row"><button id="pe" class="sec">Baixar mudanças para o Tarefas-App</button></div>':''}</details><p id="pr" class="mut" role="status"></p></section>`;
+  const say=t=>{if($('#pr'))$('#pr').textContent=t},falha=e=>{say('Falha: '+e.message);avisar(e.message,true)},pega=b=>todas.find(x=>x.id===b.closest('[data-p]').dataset.p);
+  const feito=async t=>{await ligarTarefas(true);await re('pend');if(t)avisar(t)};
+  const filtrar=()=>{
+    let v=0;const t=fPend.t.trim().toLowerCase();
+    m.querySelectorAll('.pd').forEach(x=>{const d=x.dataset;x.hidden=!((!t||d.f.includes(t))&&(!fPend.s||d.fs===fPend.s)&&(!fPend.c||(d.fc||'-')===fPend.c)&&(!fPend.o||d.fo===fPend.o));if(!x.hidden)v++});
+    m.querySelectorAll('.grupo,.col').forEach(g=>{const n=g.querySelectorAll('.pd:not([hidden])').length,c=g.querySelector('[data-n]');if(c)c.textContent=n;if(g.classList.contains('grupo'))g.hidden=!n});
+    $('#pf-v').hidden=!!v||!lst.length;
+  };
+  [['#ft','t','oninput'],['#fs','s','onchange'],['#fc','c','onchange'],['#fo','o','onchange']].forEach(([s,k,e])=>{$(s)[e]=x=>{fPend[k]=x.target.value;filtrar()}});
+  if(fPend.c&&!cats.some(c=>(c||'-')===fPend.c))fPend.c='';filtrar();
+  const vista=v=>()=>{vistaPend=v;guardar('pendVista',v);re('pend')};$('#vl').onclick=vista('lista');$('#vq').onclick=vista('quadro');
+  const form=async(p,ok)=>{const v=await perguntar({titulo:p?'Editar pendência':'Nova pendência',ok,campos:[{id:'titulo',rotulo:'O que falta fazer',valor:p?p.titulo:'',obrigatorio:true},{id:'prazo',rotulo:'Prazo (opcional)',tipo:'date',valor:p&&p.prazo||''},{id:'categoria',rotulo:'Categoria',opcoes:['Sem categoria',...cfg.categorias],valor:p&&p.categoria||'Sem categoria'},{id:'docRef',rotulo:'Documento (opcional)',valor:p&&p.docRef||'',dica:'RO 353'},{id:'alta',rotulo:'Prioridade',opcoes:['Normal','Alta'],valor:p&&p.alta?'Alta':'Normal'}]});return v&&{...v,alta:v.alta==='Alta'}};
+  const darBaixa=async p=>{
+    const pergunta=(!p.origem||p.noTarefas)&&p.status!=='done',v=await perguntar({titulo:p.status==='done'?'Registrar como atividade?':'Dar baixa?',texto:p.titulo+'\n\nVira uma atividade concluída no dia escolhido.',ok:p.status==='done'?'Registrar':'Dar baixa',campos:[{id:'d',rotulo:'Dia',tipo:'date',valor:hoje,obrigatorio:true},...(pergunta?[{id:'l',rotulo:'No Tarefas-App',opcoes:['Concluir também lá','Manter aberta lá']}]:[])]});
+    if(!v)return;await app.baixar(p.id,v.d,pergunta&&v.l.startsWith('Concluir'));await feito('Baixa registrada como atividade concluída.');
+  };
+  const liga=(sel,f)=>m.querySelectorAll(sel).forEach(b=>acao(b,async()=>{try{await f(b)}catch(e){falha(e)}}));
+  acao($('#pn'),async()=>{try{const v=await form(null,'Criar');if(!v)return;await app.criarPendencia(v);await feito('Pendência criada.')}catch(e){falha(e)}});
+  liga('[data-b]',b=>darBaixa(pega(b)));liga('[data-la]',b=>darBaixa(todas.find(x=>x.id===b.dataset.la)));
+  liga('[data-mv]',async b=>{await app.moverPendencia(pega(b).id,b.dataset.mv);await feito()});
+  liga('[data-ed]',async b=>{const p=pega(b),v=await form(p,'Salvar');if(!v)return;await app.editarPendencia(p.id,v);await feito('Pendência alterada.')});
+  liga('[data-ex]',async b=>{const p=pega(b);if(!await perguntar({titulo:'Excluir a pendência?',texto:p.titulo+(p.noTarefas?'\n\nNo Tarefas-App ela vai para a lixeira.':''),ok:'Excluir',perigo:true}))return;await app.excluirPendencia(p.id);await feito('Pendência excluída.')});
+  liga('[data-doc]',async b=>{const p=pega(b),v=await perguntar({titulo:'Documento vinculado',texto:p.titulo,ok:'Salvar',campos:[{id:'d',rotulo:'Tipo e número (vazio desvincula)',valor:p.docRef||'',dica:'RO 353'}]});if(!v)return;await app.vincularPendencia(p.id,v.d);await feito()});
+  liga('[data-u]',async b=>{const p=todas.find(x=>x.id===b.dataset.u),n=p&&p.atividadeId?(await app.evDe(p.atividadeId)).length:0;if(!await perguntar({titulo:'Desfazer a baixa?',texto:'A atividade criada pela baixa será apagada'+(n?', com '+n+' evidência(s)':'')+', e a pendência volta a ficar em aberto'+(p.eraLa?(p.repete?'. No Tarefas-App ela segue concluída, porque a próxima repetição já foi criada':', aqui e no Tarefas-App'):'')+'.',ok:'Desfazer',perigo:true}))return;await app.desfazerBaixa(b.dataset.u);await feito()});
+  if(vistaPend==='quadro'){
+    let arr=null;m.querySelectorAll('.pd').forEach(x=>{x.draggable=true;x.ondragstart=e=>{arr=todas.find(p=>p.id===x.dataset.p);e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',arr.titulo)};x.ondragend=()=>{arr=null;m.querySelectorAll('.solta').forEach(y=>y.classList.remove('solta'))}});
+    m.querySelectorAll('.col').forEach(c=>{c.ondragover=e=>{if(!arr)return;e.preventDefault();c.classList.add('solta')};c.ondragleave=e=>{if(!c.contains(e.relatedTarget))c.classList.remove('solta')};c.ondrop=async e=>{if(!arr)return;e.preventDefault();c.classList.remove('solta');const p=arr;arr=null;try{if(c.dataset.col==='done')await darBaixa(p);else if(p.status!==c.dataset.col){await app.moverPendencia(p.id,c.dataset.col);await feito()}}catch(x){falha(x)}}});
+  }
+  acao($('#pc'),async()=>{try{if(await escolherCats())await re('pend')}catch(e){falha(e)}});
+  acao($('#pd'),async()=>{try{if(!await perguntar({titulo:'Desligar o Tarefas-App?',texto:'O que já está aqui continua. Os dois deixam de se atualizar neste navegador.',ok:'Desligar'}))return;cfg=await app.setConfig({tarefasCats:null});await re('pend')}catch(e){falha(e)}});
+  acao($('#pe'),async()=>{try{const o=await app.pedidosTarefas();await baixarArquivo('mudancas-para-tarefas-'+hoje+'.json',JSON.stringify(o,null,1),'application/json');say('Arquivo baixado. No Tarefas-App, abra Ajustes, Importar backup e escolha este arquivo. As mudanças continuam marcadas aqui até você trazer um backup de lá.')}catch(e){falha(e)}});
   acao($('#pb'),async()=>{
     const f=$('#pf').files[0];if(!f){say('Escolha o arquivo JSON.');return}
     try{
       const txt=await f.text();let o;try{o=JSON.parse(txt)}catch(e){throw new Error('Arquivo não é JSON válido.')}
       const hash=await RT.sha256(txt),r=await app.importarPendencias(o,hash);
       await re('pend');
-      say(`Importado: ${r.novas} nova(s), ${r.atualizadas} atualizada(s), ${r.inalteradas} sem mudança, ${r.excluidas} excluída(s) na origem ignorada(s)${r.erros.length?'. Ignoradas por erro: '+r.erros.length+' ('+r.erros.slice(0,3).join(' ')+')':''}.`);
+      say(`Importado: ${r.novas} nova(s), ${r.atualizadas} atualizada(s), ${r.inalteradas} sem mudança, ${r.excluidas} excluída(s) na origem${r.foraDoFiltro?', '+r.foraDoFiltro+' fora das categorias escolhidas':''}${r.erros.length?'. Ignoradas por erro: '+r.erros.length+' ('+r.erros.slice(0,3).join(' ')+')':''}.`);
     }catch(e){falha(e)}
   });
-  m.querySelectorAll('[data-doc]').forEach(i=>i.onchange=async()=>{try{await app.vincularPendencia(i.dataset.doc,i.value);re('pend')}catch(e){falha(e)}});
-  m.querySelectorAll('[data-b]').forEach(b=>acao(b,async()=>{try{await app.baixar(b.dataset.b,b.closest('tr').querySelector('[data-d]').value);avisar('Baixa registrada como atividade concluída.');await re('pend')}catch(e){falha(e)}}));
-  m.querySelectorAll('[data-u]').forEach(b=>acao(b,async()=>{try{const p=todas.find(x=>x.id===b.dataset.u),n=p&&p.atividadeId?(await app.evDe(p.atividadeId)).length:0;if(!await perguntar({titulo:'Desfazer a baixa?',texto:'A atividade criada pela baixa será apagada'+(n?', com '+n+' evidência(s)':'')+', e a pendência volta a ficar em aberto.',ok:'Desfazer',perigo:true}))return;await app.desfazerBaixa(b.dataset.u);await re('pend')}catch(e){falha(e)}}));
 };
 V.docs=async m=>{
   const d=await app.documentos(),pend=(await app.pendenciasTodas()).filter(p=>p.docRef&&!p.excluida);
@@ -568,7 +657,7 @@ V.email=async m=>{
   await lerPonto();
   const k=dia,r=await app.registroDoDia(k),hoje=RT.dayKey(Date.now());
   // As escolhas valem para este envio. Só o formato é lembrado para o próximo.
-  if(envioOp.dia!==k){let f='tabela';try{f=localStorage.getItem('registro-trabalhos.formato')||f}catch(e){}envioOp={dia:k,formato:FMT.some(x=>x[0]===f)?f:'tabela',anexos:[],pendencias:true,miniaturas:false}}
+  if(envioOp.dia!==k){let f='tabela';try{f=localStorage.getItem('registro-trabalhos.formato')||f}catch(e){}envioOp={dia:k,formato:FMT.some(x=>x[0]===f)?f:'tabela',anexos:[],pendencias:true,semPend:[],miniaturas:false}}
   const op=envioOp;let corpo=null,erro='';
   if(r.sealed){try{corpo=await app.emailDoDia(k,op)}catch(e){erro=e.message}}
   const pt=await app.pontoDoDia(k),dt=iso=>new Date(iso).toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}),falta=[!cfg.nome&&'seu nome',!cfg.para.length&&'os destinatários'].filter(Boolean),peso=corpo?corpo.evidencias.filter(e=>op.anexos.includes(e.id)).reduce((t,e)=>t+e.tamanho*1.37,0):0;
@@ -577,7 +666,7 @@ V.email=async m=>{
   ${corpo&&falta.length?'<div class="card wa">Preencha '+falta.join(' e ')+' em Ajustes, Configurações, antes de enviar.</div>':''}
   ${corpo?`<div class="env"><section class="card"><h3 class="tit">Este envio</h3>
     <fieldset><legend>Formato</legend>${FMT.map(([v,n])=>`<label class="op"><input type="radio" name="fmt" value="${v}"${op.formato===v?' checked':''}> ${n}</label>`).join('')}</fieldset>
-    <fieldset><legend>Incluir no corpo</legend><label class="op"><input type="checkbox" id="opP"${op.pendencias?' checked':''}> Tarefas a realizar</label>${corpo.evidencias.length?`<label class="op"><input type="checkbox" id="opM"${op.miniaturas?' checked':''}> Miniaturas das evidências</label>`:''}</fieldset>
+    <fieldset><legend>Incluir no corpo</legend><label class="op"><input type="checkbox" id="opP"${op.pendencias?' checked':''}> Tarefas a realizar</label>${op.pendencias&&corpo.pendencias.length?`<details class="esc-p"${op.pendAb?' open':''}><summary>Escolher (${corpo.pendencias.length-op.semPend.length} de ${corpo.pendencias.length})</summary>${corpo.pendencias.map((p,i)=>`<label class="op"><input type="checkbox" data-pe="${i}"${op.semPend.includes(i)?'':' checked'}> <span>${esc(p.titulo)}${p.prazo?' <span class="mut">prazo '+esc(p.prazo)+'</span>':''}</span></label>`).join('')}</details>`:''}${corpo.evidencias.length?`<label class="op"><input type="checkbox" id="opM"${op.miniaturas?' checked':''}> Miniaturas das evidências</label>`:''}</fieldset>
     ${corpo.evidencias.length?`<fieldset><legend>Anexos</legend>${corpo.evidencias.length>1?'<div class="row" style="margin:0"><button class="b sec" id="anT">Todos</button><button class="b sec" id="anN">Nenhum</button></div>':''}${corpo.evidencias.map(e=>`<label class="op"><input type="checkbox" data-an="${e.id}"${op.anexos.includes(e.id)?' checked':''}> <span>${esc(e.legenda)} <span class="mut">${esc(e.arquivo)}, ${app.tamTxt(e.tamanho)}</span></span></label>`).join('')}${peso>LIM_EMAIL?`<p class="wa">Os anexos somam cerca de ${app.tamTxt(peso)} no e-mail. O servidor da empresa pode recusar. Envie menos arquivos ou use um link do OneDrive.</p>`:''}</fieldset>`:''}
     <h3 class="tit" style="margin-top:16px">Levar para o Outlook</h3>
     <div class="env-ac"><button id="bEml" class="b pri">Baixar e-mail pronto (.eml)</button><button id="cc2" class="b sec">Copiar corpo</button><button id="ca2" class="b sec">Copiar assunto</button>${op.anexos.length?`<button id="bAn" class="b sec">Baixar ${op.anexos.length===1?'o anexo':'os '+op.anexos.length+' anexos'}</button>`:''}</div>
@@ -593,6 +682,8 @@ V.email=async m=>{
   const muda=async(f,sel)=>{f();await redo();const x=$(sel);if(x)x.focus({preventScroll:true})};
   m.querySelectorAll('[name=fmt]').forEach(x=>x.onchange=()=>muda(()=>{op.formato=x.value;guardar('formato',x.value)},'[name=fmt]:checked'));
   $('#opP').onchange=e=>muda(()=>{op.pendencias=e.target.checked},'#opP');
+  if($('.esc-p'))$('.esc-p').ontoggle=e=>{op.pendAb=e.target.open};
+  m.querySelectorAll('[data-pe]').forEach(x=>x.onchange=()=>{const i=+x.dataset.pe;muda(()=>{op.semPend=x.checked?op.semPend.filter(y=>y!==i):[...op.semPend,i]},'[data-pe="'+i+'"]')});
   if($('#opM'))$('#opM').onchange=e=>muda(()=>{op.miniaturas=e.target.checked},'#opM');
   m.querySelectorAll('[data-an]').forEach(x=>x.onchange=()=>muda(()=>{op.anexos=x.checked?[...op.anexos,x.dataset.an]:op.anexos.filter(i=>i!==x.dataset.an)},'[data-an="'+x.dataset.an+'"]'));
   if($('#anT')){$('#anT').onclick=()=>muda(()=>{op.anexos=corpo.evidencias.map(e=>e.id)},'#anT');$('#anN').onclick=()=>muda(()=>{op.anexos=[]},'#anN')}
@@ -752,13 +843,25 @@ V.int=async m=>{
 const avisoLigado=()=>{try{return localStorage.getItem('registro-trabalhos.aviso')==='sim'&&Notification.permission==='granted'}catch(e){return false}};
 // Últimos 15 minutos do expediente e até 3 horas depois.
 const perto=j=>{if(!j)return false;const t=minutos(new Date().toISOString()),f=faixa(j)[1];return t>=f-15&&t<f+180};
+// Uma vez por dia, a partir do início da jornada (ou das 8h, sem jornada).
+async function lembrarPend(){
+  const h=RT.dayKey(Date.now()),j=app.jornadaPara(h,cfg);if(minutos(new Date().toISOString())<(j?faixa(j)[0]:480))return;
+  try{if(localStorage.getItem('registro-trabalhos.pendAviso')===h)return}catch(e){return}
+  await ligarTarefas();const l=(await app.pendencias()).filter(p=>p.prazo&&p.prazo<=h);if(!l.length)return;
+  guardar('pendAviso',h);const v=l.filter(p=>p.prazo<h).length,n=l.length-v,t=[v&&(v===1?'1 pendência vencida':v+' pendências vencidas'),n&&(n===1?'1 vence hoje':n+' vencem hoje')].filter(Boolean).join(' e ')+'.';
+  if(atual!=='hoje'&&atual!=='pend')avisar(t,false,{rotulo:'Ver',fn:()=>go('pend')});await notificar(t,'pendencias');
+}
 async function lembrar(){
+  await lembrarPend();
   const h=RT.dayKey(Date.now());if(!perto(app.jornadaPara(h,cfg)))return;
   try{if(localStorage.getItem('registro-trabalhos.lembrado')===h)return}catch(e){return}
   if(await store.get('days',h)||!(await app.listar(h)).length)return;
   guardar('lembrado',h);const t='O expediente está terminando. Feche o dia e envie o e-mail.';
   avisar(t,false,{rotulo:'Abrir Hoje',fn:()=>{dia=h;largarEdicao();go('hoje')}});if(atual==='hoje'&&!ocupado())re('hoje');
-  if(avisoLigado())try{const r=navigator.serviceWorker&&await navigator.serviceWorker.getRegistration();if(r)await r.showNotification('Registro de Trabalhos',{body:t,icon:'icon-192.png',tag:'fim-do-dia'});else new Notification('Registro de Trabalhos',{body:t})}catch(e){}
+  await notificar(t,'fim-do-dia');
+}
+async function notificar(t,tag){
+  if(avisoLigado())try{const r=navigator.serviceWorker&&await navigator.serviceWorker.getRegistration();if(r)await r.showNotification('Registro de Trabalhos',{body:t,icon:'icon-192.png',tag});else new Notification('Registro de Trabalhos',{body:t})}catch(e){}
 }
 const SIGLA=['dom','seg','ter','qua','qui','sex','sab'];
 const diasTxt=d=>d.length===7?'todos':d.join()==='1,2,3,4,5'?'úteis':d.map(x=>DOW[x]).join(', ');
@@ -775,7 +878,7 @@ function lerRotinas(txt,cats,atuais){
 }
 V.cfg=async m=>{
   const j=c=>c.join('\n'),hojeK=RT.dayKey(Date.now()),jv=[...cfg.jornadas].filter(x=>x.desde<=hojeK).sort((a,b)=>a.desde<b.desde?1:-1)[0]||{dias:['','','','','','','']},jf=cfg.jornadas.filter(x=>x.desde>hojeK),sem=['dom','seg','ter','qua','qui','sex','sáb'];
-  m.innerHTML=`<h2>Configurações</h2><div class="card"><label for="nm">Seu nome (vai no assunto do e-mail)</label><input id="nm" value="${esc(cfg.nome||'')}"><label for="p">Para (um e-mail por linha)</label><textarea id="p" rows="3">${esc(j(cfg.para))}</textarea><label for="c">Cc</label><textarea id="c" rows="2">${esc(j(cfg.cc))}</textarea><label for="ca">Categorias (uma por linha)</label><textarea id="ca" rows="6">${esc(j(cfg.categorias))}</textarea><label for="mSau">Saudação do e-mail</label><input id="mSau" value="${esc(cfg.modeloEmail.saudacao)}"><label for="mAb">Abertura do e-mail (use {quando} para a data)</label><input id="mAb" value="${esc(cfg.modeloEmail.abertura)}"><label for="mAss">Assinatura (última linha do e-mail)</label><input id="mAss" value="${esc(cfg.modeloEmail.assinatura)}"><label for="td">Tipos de documento (um por linha)</label><textarea id="td" rows="5">${esc(j(cfg.tiposDoc))}</textarea><label for="at">Atalhos (Categoria | texto, um por linha)</label><textarea id="at" rows="3">${esc(cfg.atalhos.map(t=>t.categoria+' | '+t.texto).join('\n'))}</textarea><label for="rot">Rotinas (dias | Categoria | texto, uma por linha)</label><p class="mut" style="margin:0 0 4px">Dias: seg, ter, qua, qui, sex, sáb, dom, úteis ou todos. Exemplo: seg, qua | Reunião | Reunião de alinhamento.</p><textarea id="rot" rows="3">${esc(cfg.rotinas.map(r=>diasTxt(r.dias)+' | '+r.categoria+' | '+r.texto).join('\n'))}</textarea>${Fala?'<label><input type="checkbox" id="dit"'+(ditadoLigado()?' checked':'')+'> Ditado por voz neste aparelho</label><p class="mut" style="margin:0">O Chrome envia o áudio ao Google para transcrever. Deixe desligado no PC do trabalho.</p>':''}<h3 class="tit" style="margin-top:18px">Jornada</h3><p class="mut" style="margin:0 0 4px">Uma por dia da semana, como 08x17:30. Vazio significa dia sem jornada. Dias antes da data de início não mudam.</p><div class="jor">${[1,2,3,4,5,6,0].map(d=>`<div><label for="jo${d}">${RT.weekday('2026-11-0'+(d+1))}</label><input id="jo${d}" value="${esc(jv.dias[d]||'')}"></div>`).join('')}<div><label for="jde">Vale a partir de</label><input type="date" id="jde" value="${RT.dayKey(Date.now())}"></div></div>${jf.map(x=>`<div class="rot"><span><b>A partir de ${RT.brDate(x.desde)}</b><br><span class="mut">${esc(x.dias.map((h,i)=>h&&sem[i]+' '+h).filter(Boolean).join(', ')||'sem jornada')}</span></span><span class="acoes"><button data-rj="${x.desde}">Retirar</button></span></div>`).join('')}${'Notification' in window?'<label><input type="checkbox" id="not"'+(avisoLigado()?' checked':'')+'> Aviso do sistema 15 minutos antes da saída</label><p class="mut" style="margin:0">Só funciona com o app aberto, mesmo em segundo plano.</p>':''}<div class="row"><button id="bs">Salvar configurações</button></div><p id="cm" class="mut"></p></div>`;
+  m.innerHTML=`<h2>Configurações</h2><div class="card"><label for="nm">Seu nome (vai no assunto do e-mail)</label><input id="nm" value="${esc(cfg.nome||'')}"><label for="p">Para (um e-mail por linha)</label><textarea id="p" rows="3">${esc(j(cfg.para))}</textarea><label for="c">Cc</label><textarea id="c" rows="2">${esc(j(cfg.cc))}</textarea><label for="ca">Categorias (uma por linha)</label><textarea id="ca" rows="6">${esc(j(cfg.categorias))}</textarea><label for="mSau">Saudação do e-mail</label><input id="mSau" value="${esc(cfg.modeloEmail.saudacao)}"><label for="mAb">Abertura do e-mail (use {quando} para a data)</label><input id="mAb" value="${esc(cfg.modeloEmail.abertura)}"><label for="mAss">Assinatura (última linha do e-mail)</label><input id="mAss" value="${esc(cfg.modeloEmail.assinatura)}"><label for="td">Tipos de documento (um por linha)</label><textarea id="td" rows="5">${esc(j(cfg.tiposDoc))}</textarea><label for="at">Atalhos (Categoria | texto, um por linha)</label><textarea id="at" rows="3">${esc(cfg.atalhos.map(t=>t.categoria+' | '+t.texto).join('\n'))}</textarea><label for="rot">Rotinas (dias | Categoria | texto, uma por linha)</label><p class="mut" style="margin:0 0 4px">Dias: seg, ter, qua, qui, sex, sáb, dom, úteis ou todos. Exemplo: seg, qua | Reunião | Reunião de alinhamento.</p><textarea id="rot" rows="3">${esc(cfg.rotinas.map(r=>diasTxt(r.dias)+' | '+r.categoria+' | '+r.texto).join('\n'))}</textarea>${Fala?'<label><input type="checkbox" id="dit"'+(ditadoLigado()?' checked':'')+'> Ditado por voz neste aparelho</label><p class="mut" style="margin:0">O Chrome envia o áudio ao Google para transcrever. Deixe desligado no PC do trabalho.</p>':''}<h3 class="tit" style="margin-top:18px">Jornada</h3><p class="mut" style="margin:0 0 4px">Uma por dia da semana, como 08x17:30. Vazio significa dia sem jornada. Dias antes da data de início não mudam.</p><div class="jor">${[1,2,3,4,5,6,0].map(d=>`<div><label for="jo${d}">${RT.weekday('2026-11-0'+(d+1))}</label><input id="jo${d}" value="${esc(jv.dias[d]||'')}"></div>`).join('')}<div><label for="jde">Vale a partir de</label><input type="date" id="jde" value="${RT.dayKey(Date.now())}"></div></div>${jf.map(x=>`<div class="rot"><span><b>A partir de ${RT.brDate(x.desde)}</b><br><span class="mut">${esc(x.dias.map((h,i)=>h&&sem[i]+' '+h).filter(Boolean).join(', ')||'sem jornada')}</span></span><span class="acoes"><button data-rj="${x.desde}">Retirar</button></span></div>`).join('')}${'Notification' in window?'<label><input type="checkbox" id="not"'+(avisoLigado()?' checked':'')+'> Avisos do sistema: pendências do dia e 15 minutos antes da saída</label><p class="mut" style="margin:0">Só funciona com o app aberto, mesmo em segundo plano.</p>':''}<div class="row"><button id="bs">Salvar configurações</button></div><p id="cm" class="mut"></p></div>`;
   const ls=v=>v.split('\n').map(s=>s.trim()).filter(Boolean);
   m.querySelectorAll('[data-rj]').forEach(x=>acao(x,async()=>{cfg=await app.retirarJornada(x.dataset.rj);await re('cfg')}));
   acao($('#bs'),async()=>{
@@ -830,11 +933,18 @@ function go(id){
   marcarNav(id);
   return filaTelas=filaTelas.then(async()=>{
     if(minha!==vez)return;
-    try{await gravarRascunho();await V[id](main)}
+    try{await gravarRascunho();await V[id](main);resumirDen()}
     catch(e){main.innerHTML='<div class="card"><b class="bad">Erro ao abrir esta tela.</b><p>'+esc(e.message)+'</p><p class="mut">Recarregue a página. Se o problema continuar, me envie esta mensagem.</p></div>'}
   });
 }
 // Redesenha a tela só se ela ainda for a atual (a ação pode terminar depois de o usuário sair dela).
+let tmrDen=0;
+function resumirDen(){clearTimeout(tmrDen);tmrDen=setTimeout(async()=>{try{
+  if(modoSeguro||!(localStorage.getItem('azure-den.resumo.ok')||'').split(' ').includes('trabalhos'))return;
+  const d=await app.resumoDen(),k='azure-den.resumo.trabalhos';let s=JSON.stringify(d);while(s.length>1900&&d.lista.length){d.lista.pop();s=JSON.stringify(d)}
+  if(!(localStorage.getItem(k)||'').endsWith(s+'}'))localStorage.setItem(k,'{"v":1,"em":'+Date.now()+',"dados":'+s+'}');
+}catch(e){}},600)}
+addEventListener('storage',e=>{if(e.key==='azure-den.resumo.ok')resumirDen()});
 const re=id=>atual===id?go(id):Promise.resolve();
 // O cursor parado no campo vazio, como fica depois de registrar, não conta como digitação.
 const ocupado=()=>{const e=document.activeElement;return digitando()&&!(e&&e.id==='tx'&&!e.value.trim()&&!edit)};

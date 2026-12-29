@@ -1,7 +1,7 @@
 // Rede primeiro, cópia guardada só quando não há internet: uma versão nova nunca fica presa.
 // Os outros apps dividem este endereço, então só mexe nos caches com o próprio prefixo.
 const PREFIX = 'registro-trabalhos-';
-const CACHE = `${PREFIX}1.11.0`;
+const CACHE = `${PREFIX}1.12.0`;
 const FILES = ['./', './manifest.webmanifest', './icon-192.png', './icon-512.png', './css/app.css', './js/tema.js', './js/core.js', './js/ui.js', './js/vendor/pdf.min.mjs', './js/vendor/pdf.worker.min.mjs', './fontes/barlow-400.woff2', './fontes/barlow-600.woff2', './fontes/barlow-condensed-600.woff2'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil((async () => {

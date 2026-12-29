@@ -119,7 +119,7 @@ function criarTrava(nome){
   };
 }
 
-const VERSAO_APP='1.11.0';
+const VERSAO_APP='1.12.0';
 const DEF={id:'main',nome:'',
   para:[],
   cc:[],
@@ -342,44 +342,146 @@ function makeApp(store,now=()=>Date.now()){
       if(typeof t.title!=='string'||!t.title.trim()){erros.push(w+'título ausente.');return}
       if(!PSTAT.includes(t.status)){erros.push(w+'status desconhecido.');return}
       if(t.dueDate!==null&&t.dueDate!==undefined&&!isDia(t.dueDate)){erros.push(w+'prazo inválido.');return}
-      items.push({id:t.id,titulo:t.title.trim(),prazo:t.dueDate||null,status:t.status,categoria:(t.categoryId&&cats.get(t.categoryId))||null,excluida:!!t.deletedAt,checklist:(Array.isArray(t.subtasks)?t.subtasks:[]).filter(x=>x&&typeof x.id==='string').map(x=>({id:x.id,titulo:String(x.title||'').trim(),feito:!!x.done||t.status==='done'})),fotos:fotosPorTarefa[t.id]||[]});
+      items.push({id:t.id,titulo:t.title.trim(),prazo:t.dueDate||null,status:t.status,categoria:(t.categoryId&&cats.get(t.categoryId))||null,excluida:!!t.deletedAt,alta:t.priority>=3,repete:!!t.recurrence,checklist:(Array.isArray(t.subtasks)?t.subtasks:[]).filter(x=>x&&typeof x.id==='string').map(x=>({id:x.id,titulo:String(x.title||'').trim(),feito:!!x.done||t.status==='done'})),fotos:fotosPorTarefa[t.id]||[]});
     });
     return{ok:true,items,erros,total:o.tasks.length,exportadoEm:typeof o.exportedAt==='string'?o.exportedAt:null};
   }
-  async function importarPendencias(o,hash){
+  // direto = lido do banco do Tarefas-App neste navegador: sem arquivo, sem fotos e sem registro no log quando nada muda.
+  async function importarPendencias(o,hash,direto=false){
     const r=validarImport(o);
     if(!r.ok){await log('pendencias.rejeitar',{erro:r.erro.slice(0,120)});throw new Error(r.erro)}
     const ref=await store.get('config','origem-pend');
-    if(ref&&r.exportadoEm&&r.exportadoEm<ref.exportadoEm){
+    if(!direto&&ref&&r.exportadoEm&&r.exportadoEm<ref.exportadoEm){
       await log('pendencias.rejeitar',{erro:'backup mais antigo'});
-      throw new Error('Este backup é mais antigo que o último importado ('+ref.exportadoEm.replace('T',' ').slice(0,16)+' UTC). Exporte de novo no tarefas app.');
+      throw new Error('Este backup é mais antigo que o último importado ('+ref.exportadoEm.replace('T',' ').slice(0,16)+' UTC). Exporte de novo no Tarefas-App.');
     }
-    const agora=new Date(now()).toISOString(),c={novas:0,atualizadas:0,inalteradas:0,excluidas:0,concluidasNaOrigem:0};
+    const cats=(await getConfig()).tarefasCats,todas=new Map((await store.all('pendings')).map(p=>[p.id,p]));
+    const agora=new Date(now()).toISOString(),c={novas:0,atualizadas:0,inalteradas:0,excluidas:0,foraDoFiltro:0,concluidasNaOrigem:0},ops=[];
     for(const it of r.items){
-      const cur=await store.get('pendings',it.id);
+      const cur=todas.get(it.id),dentro=!Array.isArray(cats)||(cur&&cur.origem)||cats.includes(it.categoria||'');
+      if(!dentro&&!it.excluida){c.foraDoFiltro++;if(cur&&!cur.excluida&&!cur.baixa){ops.push(['pendings',{...cur,excluida:true,atualizadoEm:agora}]);c.atualizadas++}continue}
       if(it.excluida){
-        if(cur&&!cur.excluida){await store.put('pendings',{...cur,excluida:true,atualizadoEm:agora});c.atualizadas++}
+        if(cur&&!cur.excluida){ops.push(['pendings',{...cur,excluida:true,sujo:undefined,atualizadoEm:agora}]);c.atualizadas++}
         else c.excluidas++;
         continue;
       }
       if(!cur){
-        await store.put('pendings',{id:it.id,titulo:it.titulo,prazo:it.prazo,status:it.status,categoria:it.categoria,checklist:it.checklist,fotos:await guardarFotos(it.fotos),excluida:false,importadoEm:agora,atualizadoEm:agora,baixa:null,baixaEm:null});
+        // Tarefa concluída lá há muito tempo não interessa ao registro.
+        if(direto&&it.status==='done'){c.concluidasNaOrigem++;continue}
+        ops.push(['pendings',{id:it.id,titulo:it.titulo,prazo:it.prazo,status:it.status,categoria:it.categoria,checklist:it.checklist,fotos:direto?[]:await guardarFotos(it.fotos),excluida:false,importadoEm:agora,atualizadoEm:agora,baixa:null,baixaEm:null,...(it.alta?{alta:true}:{}),...(it.repete?{repete:true}:{})}]);
         c.novas++;if(it.status==='done')c.concluidasNaOrigem++;continue;
       }
-      const n={...cur,titulo:it.titulo,prazo:it.prazo,status:it.status,categoria:it.categoria,excluida:false,checklist:it.checklist,fotos:await guardarFotos(it.fotos)};
-      if(['titulo','prazo','status','categoria','excluida'].some(k=>n[k]!==cur[k])||JSON.stringify(n.checklist)!==JSON.stringify(cur.checklist)||JSON.stringify(n.fotos)!==JSON.stringify(cur.fotos)){n.atualizadoEm=agora;await store.put('pendings',n);c.atualizadas++}
+      const n={...cur,titulo:it.titulo,prazo:it.prazo,status:it.status,categoria:it.categoria||(cur.origem?cur.categoria:null),excluida:false,checklist:it.checklist,fotos:direto?cur.fotos||[]:await guardarFotos(it.fotos),noTarefas:true};
+      if(it.alta)n.alta=true;else delete n.alta;if(it.repete)n.repete=true;else delete n.repete;
+      if(cur.excluir)n.excluida=true;
+      if(cur.sujo){
+        // A mudança feita aqui vale até chegar lá. Concluir lá vence, salvo se foi reaberta aqui.
+        const chegou=it.status===cur.status&&(!cur.origem||(it.titulo===cur.titulo&&it.prazo===cur.prazo))&&!cur.excluir;
+        if(chegou||(it.status==='done'&&!cur.reaberta))for(const x of['sujo','reaberta','excluir'])delete n[x];
+        else{n.status=cur.status;if(cur.origem){n.titulo=cur.titulo;n.prazo=cur.prazo}}
+      }
+      if(['titulo','prazo','status','categoria','excluida','alta','repete','sujo'].some(k=>n[k]!==cur[k])||JSON.stringify(n.checklist)!==JSON.stringify(cur.checklist)||JSON.stringify(n.fotos)!==JSON.stringify(cur.fotos)){n.atualizadoEm=agora;ops.push(['pendings',n]);c.atualizadas++}
       else c.inalteradas++;
     }
-    if(r.exportadoEm)await store.put('config',{id:'origem-pend',exportadoEm:r.exportadoEm});
-    await log('pendencias.importar',{...c,arquivoHash:hash,total:r.total,invalidas:r.erros.length});
-    await flush();
+    if(ops.length)await store.lote(ops);
+    if(!direto&&r.exportadoEm)await store.put('config',{id:'origem-pend',exportadoEm:r.exportadoEm});
+    if(!direto||ops.length)await log('pendencias.importar',{...c,arquivoHash:hash,total:r.total,invalidas:r.erros.length,...(direto?{direto:true}:{})});
+    if(!direto||ops.length)await flush();
     return{...c,total:r.total,erros:r.erros};
   }
-  const pendente=p=>!p.excluida&&!p.baixa;
+  // Concluída no Tarefas-App sai das abertas e do e-mail; ainda pode ser registrada aqui como atividade.
+  const pendente=p=>!p.excluida&&!p.baixa&&p.status!=='done';
   const prazoKey=p=>p.prazo||'9999-12-31';
+  // ---- Pendências criadas aqui
+  const novoId=()=>globalThis.crypto.randomUUID();
+  function limparPend(d,cfg){
+    const titulo=String(d.titulo||'').trim().replace(/\s+/g,' ');if(!titulo)throw new Error('Escreva a pendência.');
+    if(titulo.length>200)throw new Error('Use no máximo 200 caracteres na pendência.');
+    const prazo=d.prazo||null;if(prazo&&!isDia(prazo))throw new Error('Prazo inválido.');
+    let docRef=null;if(String(d.docRef||'').trim()){const x=separarDoc(String(d.docRef).trim().replace(/\s+/g,' '),cfg.tiposDoc);if(!x)throw new Error('Use o formato TIPO NÚMERO no documento, como RO 353 (tipos: '+cfg.tiposDoc.join(', ')+').');docRef=x.tipo+' '+x.num}
+    return{titulo,prazo,docRef,categoria:cfg.categorias.includes(d.categoria)?d.categoria:null,alta:d.alta?true:undefined};
+  }
+  async function criarPendencia(d,origem='registro',extra={}){
+    const cfg=await getConfig(),t=new Date(now()).toISOString();
+    const p=semVazios({...limparPend(d,cfg),...extra,id:novoId(),status:d.status==='doing'?'doing':'todo',checklist:[],fotos:[],excluida:false,importadoEm:t,atualizadoEm:t,origem,sujo:true});
+    for(const k of['prazo','docRef','categoria','baixa','baixaEm'])if(p[k]===undefined)p[k]=null;
+    await store.put('pendings',p);await log('pendencia.criar',{id:p.id,origem});await flush();return p;
+  }
+  async function mudarPend(id,f,evento){
+    const p=await store.get('pendings',id);if(!p||p.excluida)throw new Error('Pendência inexistente.');
+    if(p.baixa)throw new Error('Já tem baixa em '+brDate(p.baixa)+'.');
+    const n={...p};f(n);n.atualizadoEm=new Date(now()).toISOString();for(const k in n)if(n[k]===undefined)delete n[k];
+    await store.put('pendings',n);await log(evento,{id});await flush();return n;
+  }
+  const soDaqui=p=>{if(!p.origem)throw new Error('Esta pendência nasceu no Tarefas-App: altere lá.')};
+  const editarPendencia=async(id,d)=>{const cfg=await getConfig();return mudarPend(id,p=>{soDaqui(p);Object.assign(p,limparPend(d,cfg));p.sujo=true},'pendencia.editar')};
+  const moverPendencia=(id,status)=>{if(!['todo','doing'].includes(status))throw new Error('Situação inválida.');return mudarPend(id,p=>{if(p.status===status)return;if(p.status==='done')p.reaberta=true;p.status=status;p.sujo=true},'pendencia.mover')};
+  const excluirPendencia=id=>mudarPend(id,p=>{soDaqui(p);p.excluida=true;if(p.noTarefas){p.excluir=true;p.sujo=true}else delete p.sujo},'pendencia.excluir');
+  // Ao fechar o dia, cada atividade não concluída vira pendência, uma vez só e sem repetir título já em aberto.
+  async function pendenciasDoDia(k){
+    const todas=await store.all('pendings'),abertas=new Set(todas.filter(pendente).map(p=>semAcento(p.titulo)));
+    for(const a of await listar(k)){
+      if(a.status==='Concluída'||todas.some(p=>p.atividadeOrigem===a.id))continue;
+      const titulo=a.texto.replace(/\s+/g,' ').trim(),t=titulo.length>200?titulo.slice(0,197)+'...':titulo;if(abertas.has(semAcento(t)))continue;
+      abertas.add(semAcento(t));await criarPendencia({titulo:t,categoria:a.categoria,status:a.status==='Em andamento'?'doing':'todo',docRef:docsTxt(a)[0]||'',alta:a.prioridade==='Alta'},'atividade',{atividadeOrigem:a.id,diaOrigem:k});
+    }
+  }
+  // ---- Ida para o Tarefas-App. "saidaTarefas" é pura: a tela a usa dentro da transação do banco dele.
+  const somaD=(k,n)=>new Date(Date.parse(k+'T12:00:00Z')+n*864e5).toISOString().slice(0,10);
+  // Próxima ocorrência: mesma regra do Tarefas-App (conta a partir da maior data entre a conclusão e o prazo).
+  function proximaData(r,C,P){
+    const B=C>P?C:P,md=(y,m,d)=>y+'-'+String(m).padStart(2,'0')+'-'+String(Math.min(d,new Date(Date.UTC(y,m,0)).getUTCDate())).padStart(2,'0');
+    if(r.type==='daily')return somaD(B,1);if(r.type==='interval')return somaD(B,r.n);
+    if(r.type==='weekly')for(let i=1;i<=7;i++){const x=somaD(B,i);if(r.weekdays.includes(semana(x)))return x}
+    let[y,m]=B.split('-').map(Number);
+    for(let k=0;k<30;k++){const c=r.type==='monthly'?md(y,m,r.monthDay):md(y,r.month,r.day);if(c>B)return c;if(r.type==='monthly'){if(++m>12){m=1;y++}}else y++}
+    return null;
+  }
+  function saidaTarefas(pend,tasks,cats){
+    const agora=new Date(now()).toISOString(),hoje=dayKey(now()),por=new Map(tasks.map(t=>[t.id,t])),puts=[],feitos=[];
+    const conclui=(t,p)=>({...t,status:'done',completedAt:p.baixaEm||agora,completedDate:p.baixa||hoje,updatedAt:agora});
+    for(const p of pend){
+      if(!p.sujo)continue;const t=por.get(p.id);
+      if(!t){
+        feitos.push(p.id);if(p.excluida||p.excluir||p.noTarefas)continue;
+        const c=p.categoria&&cats.find(x=>semAcento(x.name)===semAcento(p.categoria)),n={id:p.id,title:p.titulo,local:'',notes:p.docRef||'',priority:p.alta?3:2,status:p.status,dueDate:p.prazo||null,dueTime:null,categoryId:c?c.id:null,tags:['registro'],subtasks:[],recurrence:null,seriesId:null,noteId:null,archivedAt:null,completedAt:null,completedDate:null,deletedAt:null,order:now(),createdAt:p.importadoEm,updatedAt:agora};
+        puts.push(p.status==='done'?conclui(n,p):n);continue;
+      }
+      feitos.push(p.id);if(t.deletedAt)continue;
+      if(p.excluir){puts.push({...t,deletedAt:agora,updatedAt:agora});continue}
+      let n={...t};
+      if(p.origem){n.title=p.titulo;n.dueDate=p.prazo||null;if(!n.dueDate){n.dueTime=null;if(n.recurrence){n.dueDate=t.dueDate;n.dueTime=t.dueTime}}}
+      if(p.status==='done'&&t.status!=='done'){
+        n=conclui(n,p);
+        const irmao=t.seriesId&&tasks.some(x=>x.seriesId===t.seriesId&&x.id!==t.id&&!x.deletedAt&&x.status!=='done');
+        if(t.recurrence&&t.dueDate&&!irmao)puts.push({...t,id:novoId(),status:'todo',dueDate:proximaData(t.recurrence,n.completedDate,t.dueDate),subtasks:(t.subtasks||[]).map(x=>({id:novoId(),title:x.title,done:false})),archivedAt:null,order:now(),createdAt:agora,updatedAt:agora,completedAt:null,completedDate:null,deletedAt:null});
+      }else if(p.status!=='done'&&t.status!==p.status&&!(t.status==='done'&&t.recurrence)){n.status=p.status;n.completedAt=n.completedDate=n.archivedAt=null}
+      if(JSON.stringify(n)!==JSON.stringify(t)){n.updatedAt=agora;puts.push(n)}
+    }
+    return{puts,feitos};
+  }
+  // "enviadas" traz a versão lida antes do envio: se a pendência mudou nesse meio tempo, continua marcada para enviar.
+  async function confirmarSaida(enviadas){
+    const ops=[];for(const e of enviadas){const p=await store.get('pendings',e.id);if(!p||p.atualizadoEm!==e.atualizadoEm)continue;const n={...p,noTarefas:true};delete n.sujo;delete n.reaberta;delete n.excluir;ops.push(['pendings',n])}
+    if(ops.length){await store.lote(ops);await log('pendencias.enviar',{total:ops.length})}
+    return ops.length;
+  }
+  const paraEnviar=async()=>(await store.all('pendings')).filter(p=>p.sujo);
+  // Arquivo de pedidos, para quando os dois apps não estão no mesmo navegador. O Tarefas-App aplica cada um com as regras dele.
+  async function pedidosTarefas(){
+    const l=await paraEnviar();if(!l.length)throw new Error('Não há mudança para levar ao Tarefas-App.');
+    await log('pendencias.arquivo',{total:l.length});
+    return{app:'registro-trabalhos',tipo:'pedidos',versao:1,geradoEm:new Date(now()).toISOString(),pedidos:l.filter(p=>p.noTarefas||p.origem&&!p.excluida||!p.origem).map(p=>({id:p.id,excluir:!!p.excluir,nova:!!p.origem&&!p.noTarefas,daqui:!!p.origem,titulo:p.titulo,prazo:p.prazo||null,status:p.status,reaberta:!!p.reaberta,concluidaEm:p.status==='done'?p.baixa||dayKey(now()):null,categoria:p.categoria||null,documento:p.docRef||null,alta:!!p.alta}))};
+  }
+  // ---- Resumo para o Azure Den: números, situação do dia e as cinco pendências mais próximas
+  async function resumoDen(){
+    const s=await lerSituacoes(),h=s.hoje,x=s.de(h),pe=await pendencias(),at=await diasPendentes(),pz={};
+    for(const p of pe)if(p.prazo&&p.prazo<=somaD(h,7)){const k=p.prazo<h?'antes':p.prazo;pz[k]=(pz[k]||0)+1}
+    return{dia:h,n:x.n,sit:x.sit,abertos:at.abertos.length,semEnvio:at.naoEnviados.length+(x.sit==='fechado'&&x.n?1:0),pend:pz,lista:pe.filter(p=>p.prazo&&p.prazo<=somaD(h,7)).slice(0,5).map(p=>[p.prazo,p.titulo.slice(0,60)])};
+  }
   async function pendencias(){return(await store.all('pendings')).filter(pendente).sort((a,b)=>prazoKey(a)<prazoKey(b)?-1:prazoKey(a)>prazoKey(b)?1:a.titulo.localeCompare(b.titulo,'pt-BR'))}
   async function pendenciasTodas(){return store.all('pendings')}
-  async function baixar(id,dia){
+  async function baixar(id,dia,concluirLa=false){
     const p=await store.get('pendings',id);
     if(!p)throw new Error('Pendência inexistente.');
     if(p.excluida)throw new Error('Tarefa excluída na origem: não há baixa a registrar.');
@@ -393,14 +495,18 @@ function makeApp(store,now=()=>Date.now()){
     const categoria=p.categoria&&cfg.categorias.includes(p.categoria)?p.categoria:(cfg.categorias.includes('Outros')?'Outros':cfg.categorias[0]);
     const doc=separarDoc(p.docRef,cfg.tiposDoc)||{tipo:'',num:''};
     const ativ=await criar({texto:p.titulo,categoria,status:'Concluída',docTipo:doc.tipo,docNum:doc.num,diaRef:d});
-    const n={...p,baixa:d,baixaEm:new Date(now()).toISOString(),atividadeId:ativ.id};
+    const n={...p,baixa:d,baixaEm:new Date(now()).toISOString(),atividadeId:ativ.id,atualizadoEm:new Date(now()).toISOString()};
+    if(concluirLa&&p.status!=='done')Object.assign(n,{status:'done',sujo:true,eraLa:p.status});else if(p.origem&&!p.noTarefas&&!concluirLa)delete n.sujo;
     await store.put('pendings',n);await log('pendencia.baixar',{id,dia:d,atividade:ativ.id});await flush();return n;
   }
   async function desfazerBaixa(id){
     const p=await store.get('pendings',id);
     if(!p||!p.baixa)throw new Error('Pendência sem baixa.');
     await checkOpen(p.baixa);
-    const n={...p,baixa:null,baixaEm:null,atividadeId:null};
+    const n={...p,baixa:null,baixaEm:null,atividadeId:null,atualizadoEm:new Date(now()).toISOString()};
+    // Tarefa repetida não é reaberta lá: a próxima ocorrência já existe.
+    if(p.eraLa&&!p.repete){n.status=p.eraLa;n.sujo=true;n.reaberta=true}
+    delete n.eraLa;if(n.origem&&!n.noTarefas)n.sujo=true;
     const a=p.atividadeId&&await store.get('activities',p.atividadeId);
     const evid=a?await apagarAtividade(a,[['pendings',n]]):[];
     if(!a)await store.put('pendings',n);
@@ -456,6 +562,7 @@ function makeApp(store,now=()=>Date.now()){
     const selados=new Set((await store.all('days')).map(d=>d.day));
     const pendAnt=[...new Set([...(await store.all('activities')).map(x=>x.diaRef),...(await store.all('config')).filter(c=>String(c.id).startsWith('ausencia-')).map(c=>c.dia),...Object.keys((await getConfig()).agenda)])].filter(x=>x<k&&(!u||x>u)&&!selados.has(x)).sort();
     if(pendAnt.length)throw new Error('Feche o dia '+brDate(pendAnt[0])+' antes: dias anteriores abertos ficariam travados para sempre.');
+    await pendenciasDoDia(k);
     await tirarRetrato(k);
     const items=await itensDoDia(k),prev=u?(await store.get('days',u)).seal:'',at=new Date(now()).toISOString();
     const seal=await sealOf(prev,k,items,at);
@@ -510,6 +617,11 @@ function makeApp(store,now=()=>Date.now()){
       const x=await store.get('days',d);cods.push(x.seal.slice(0,16));
       ops.push(['days',null,d],['config',null,'retrato-'+d]);
       const au=await store.get('config','ausencia-'+d);if(au){ops.push(['config',null,'ausencia-'+d]);if(au.prevista)volta[d]=au.motivo}
+    }
+    // As pendências que o fechamento criou saem junto, se ninguém mexeu nelas.
+    for(const q of await store.all('pendings'))if(q.origem==='atividade'&&set.has(q.diaOrigem)&&!q.baixa&&!q.excluida&&q.atualizadoEm===q.importadoEm){
+      if(!q.noTarefas)ops.push(['pendings',null,q.id]);
+      else{const n={...q,excluida:true,excluir:true,sujo:true};delete n.atividadeOrigem;ops.push(['pendings',n])}
     }
     await store.lote(ops);await log('dia.reabrir',{dias:p.dias,selos:cods});
     if(Object.keys(volta).length)await mudarCfg(c=>Object.assign(c.agenda,volta),'dia.previsao',{dias:Object.keys(volta).length,restaurada:true});
@@ -715,14 +827,14 @@ function makeApp(store,now=()=>Date.now()){
   // op: {formato: 'tabela'|'categoria'|'lista', anexos: [ids], pendencias: bool, miniaturas: bool}
   async function prepararCorpo(k,op){
     const o=typeof op==='string'?{formato:op}:op||{},c=await montarCorpo(k);
-    c.comPend=o.pendencias!==false;c.anexos=new Set(o.anexos||[]);c.resumo=resumoCorpo(c);
+    c.comPend=o.pendencias!==false;c.anexos=new Set(o.anexos||[]);c.todasPend=c.pendencias;{const f=new Set(o.semPend||[]);c.pendencias=c.pendencias.filter((_,i)=>!f.has(i))}c.resumo=resumoCorpo(c);
     return{c,formato:['tabela','categoria','lista'].includes(o.formato)?o.formato:'lista',miniaturas:!!o.miniaturas};
   }
   const corpoTexto=(c,f)=>f==='lista'?textoLista(c):textoTabela(c,f==='categoria');
   async function emailDoDia(k,op='lista'){
     const{c,formato,miniaturas}=await prepararCorpo(k,op),us=new Map();
     if(miniaturas)for(const e of c.evidencias){const b=await miniatura(e.id);if(b)us.set(e.id,'data:image/jpeg;base64,'+b64(b))}
-    return{assunto:c.assunto,para:c.para,cc:c.cc,formato,texto:corpoTexto(c,formato),html:htmlCorpo(c,formato,miniaturas?e=>us.get(e.id):null),semMini:htmlCorpo(c,formato),evidencias:c.evidencias};
+    return{assunto:c.assunto,para:c.para,cc:c.cc,formato,texto:corpoTexto(c,formato),html:htmlCorpo(c,formato,miniaturas?e=>us.get(e.id):null),semMini:htmlCorpo(c,formato),evidencias:c.evidencias,pendencias:c.todasPend};
   }
   // ---- Arquivo .eml: rascunho que o Outlook abre pronto para enviar, com anexos e miniaturas
   function b64(u){u=new Uint8Array(u);let r='';for(let i=0;i<u.length;i+=24573)r+=btoa(String.fromCharCode.apply(null,u.subarray(i,i+24573)));return r}
@@ -1421,7 +1533,7 @@ function makeApp(store,now=()=>Date.now()){
   }
   // Tudo que grava passa por uma fila única; as funções internas chamam umas às outras sem a fila, então não há impasse.
   const S=f=>(...a)=>travaOp(()=>f(...a));
-  const seguro=Object.fromEntries(Object.entries({setConfig,criar,editar,excluir,anexar,removerEv,iniciar,useDir,setDir,flush,restaurar,importarTudo,migrarEvidencias,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,importarPendencias,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,salvarRascunho,limparRascunho,copiarDiaAnterior,vincularPendencia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,editarLegenda,fecharAte,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,importarPonto,gravarPonto}).map(([k,f])=>[k,S(f)]));
+  const seguro=Object.fromEntries(Object.entries({setConfig,criar,editar,excluir,anexar,removerEv,iniciar,useDir,setDir,flush,restaurar,importarTudo,migrarEvidencias,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,importarPendencias,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,salvarRascunho,limparRascunho,copiarDiaAnterior,vincularPendencia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,editarLegenda,fecharAte,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,importarPonto,gravarPonto,criarPendencia,editarPendencia,moverPendencia,excluirPendencia,confirmarSaida}).map(([k,f])=>[k,S(f)]));
   // ---- Sugestões: textos já usados, do mais frequente ao menos; locais e pessoas para completar
   async function vocabulario(){
     const m=new Map(),loc=new Map(),pes=new Map(),soma=(x,v)=>{if(v)x.set(v,(x.get(v)||0)+1)};
@@ -1491,7 +1603,7 @@ function makeApp(store,now=()=>Date.now()){
     return{abertos:l.filter(x=>x.atraso).map(x=>x.dia),naoEnviados:l.filter(x=>x.sit==='fechado'&&x.n&&x.dia<s.hoje).map(x=>x.dia)};
   }
   const versoes=async id=>((await store.get('config','versoes-'+id))||{lista:[]}).lista;
-  return{store,log,audit,eml,importarPonto,gravarPonto,pontoDoDia,pontoInfo,foraDoHorario,durTxt,getConfig,setConfig,AUS,feriado,motivoPublico,planoFechamento,fecharAte,prazoDesfazer,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,versoes,FORMATOS,tipoDe,tamTxt,miniatura,guardarMiniatura,conteudo,editarLegenda,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
+  return{store,log,audit,criarPendencia,editarPendencia,moverPendencia,excluirPendencia,saidaTarefas,confirmarSaida,paraEnviar,pedidosTarefas,proximaData,resumoDen,eml,importarPonto,gravarPonto,pontoDoDia,pontoInfo,foraDoHorario,durTxt,getConfig,setConfig,AUS,feriado,motivoPublico,planoFechamento,fecharAte,prazoDesfazer,desfazerFechamento,justificar,preverAusencia,retirarPrevisao,ausenciaParcial,ajustarJornada,salvarJornada,retirarJornada,versoes,FORMATOS,tipoDe,tamTxt,miniatura,guardarMiniatura,conteudo,editarLegenda,vocabulario,sugerir,rotinasDoDia,confirmarRotina,dispensarRotina,salvarRotinas,novaRotina,emOrdem,horaDe,periodo,complemento,docsDe,docsTxt,durTxt,PRIOR,situacaoDias,diasPendentes,conferirFotos,jornadaPara,verifyAll,criar,editar,excluir,listar,documentos,STATUS,DOCS,
     anexar,removerEv,evDe,iniciar,useDir,setDir,flush,status,verificarPasta,restaurar,exportarTudo,importarTudo,vazio,painel,painelHtml,migrarEvidencias,diagnosticarPasta,registroJsonDoDia,carregarRegistroDia,anularAusencia,marcarBackup,ultimoBackup,buscarTudo,envioDoDia,importarPendencias,pendencias,pendenciasTodas,baixar,desfazerBaixa,selar,retificar,ausencia,marcarEnviado,registroDoDia,emailDoDia,dossie,diasAbertos,itensDoDia,ultimoSelado,atividadesDiaAnterior,verificarSelos,buscar,indicadores,exportarCsv,relatorioHtml,auditoria,getRascunho,salvarRascunho,limparRascunho,resumoSelo,copiarDiaAnterior,documentosAbertos,vincularPendencia,...seguro};
 }
 return{sha256,canon,dayKey,weekday,brDate,sealOf,verifyChain,auditEntry,verifyAudit,memStore,idbStore,makeApp,DEF,VERSAO_APP};
