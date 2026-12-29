@@ -849,7 +849,7 @@ V.antigos=async m=>{
   m.innerHTML=`<h2>E-mails antigos</h2>
   <section class="card"><h3 class="tit">${l.length?l.length+' dia(s) importado(s), '+itens+' atividade(s)':'Importar e-mails enviados antes do app'}</h3>
   <p>${l.length?'De '+RT.brDate(l[l.length-1].dia)+' a '+RT.brDate(l[0].dia)+'. ':''}Aceita e-mails salvos do Outlook (.msg ou .eml) e texto (.txt). Um arquivo com a conversa inteira também serve: o app separa cada dia.</p>
-  <p class="mut">Fica como histórico de consulta: não tem fechamento e não se mistura aos registros. No relatório, é contado à parte. Nesta versão, não passa para outros aparelhos na sincronização.</p>
+  <p class="mut">Fica como histórico de consulta: não tem fechamento e não se mistura aos registros. No relatório, é contado à parte. Com os aparelhos ligados, passa para os outros.</p>
   <div class="row"><button id="anIm">Escolher arquivos</button>${l.length?'<button id="anAp" class="sec">Apagar histórico importado</button>':''}</div><input type="file" id="anF" multiple accept=".msg,.eml,.txt" hidden><p id="anN" class="mut" role="status"></p></section><div id="anP"></div>
   ${l.length?`<label for="anB">Buscar nos e-mails antigos</label><input id="anB" type="search" value="${esc(buscaAnt)}" placeholder="Texto, documento ou data"><p id="anQ" class="mut" role="status"></p><div id="anL"></div>`:''}`;
   const item=i=>'<li><span class="pre">'+esc(i.texto)+'</span>'+(i.sub.length?'<ul>'+i.sub.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul>':'')+'</li>';
@@ -873,7 +873,7 @@ V.antigos=async m=>{
       acao($('#anOk'),async()=>{const c=await app.importarAntigos(d);await re('antigos');avisar(c.novos+' dia(s) importado(s)'+(c.trocados?', '+c.trocados+' atualizado(s)':'')+(c.iguais?', '+c.iguais+' já estavam aqui':'')+'.')});
     }catch(x){$('#anN').textContent='Não foi possível ler: '+x.message}
   };
-  acao($('#anAp'),async()=>{if(!await perguntar({titulo:'Apagar o histórico importado?',texto:l.length+' dia(s) de e-mails antigos saem deste aparelho. Seus registros não mudam. Para ter de volta, importe os arquivos de novo.',ok:'Apagar',perigo:true}))return;await app.apagarAntigos();buscaAnt='';await re('antigos')});
+  acao($('#anAp'),async()=>{if(!await perguntar({titulo:'Apagar o histórico importado?',texto:l.length+' dia(s) de e-mails antigos saem deste aparelho. Seus registros não mudam, e os outros aparelhos ligados mantêm a cópia deles. Para ter de volta, importe os arquivos de novo.',ok:'Apagar',perigo:true}))return;await app.apagarAntigos();buscaAnt='';await re('antigos')});
 };
 
 V.int=async m=>{

@@ -1,5 +1,11 @@
 # Histórico de versões
 
+## 2.1.0 (2026-12-28)
+- E-mails antigos e entregas relevantes passam entre os aparelhos ligados. A sincronização continua desligada de fábrica.
+- Mesmo dia importado de arquivos diferentes: fica o envio mais recente nos dois aparelhos.
+- Apagar o histórico importado vale só para o aparelho onde foi apagado.
+- As entregas relevantes também vão para a pasta de backup, e apagar o histórico limpa a cópia da pasta.
+
 ## 2.0.0 (2026-12-28)
 - Relatório por semana, mês, semestre, ano ou período livre, em uma tela só, no lugar de Painel e Relatório mensal.
 - Saídas em PDF, Excel com gráficos nativos, slides (.pptx) e CSV. Tudo é gerado no próprio aparelho.

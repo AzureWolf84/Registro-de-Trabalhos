@@ -256,7 +256,7 @@ function lerCorpoAntigo(c){
   return{itens,tarefas};
 }
 
-const VERSAO_APP='2.0.0';
+const VERSAO_APP='2.1.0';
 const DEF={id:'main',nome:'',
   para:[],
   cc:[],
@@ -1249,7 +1249,9 @@ function makeApp(store,now=()=>Date.now()){
     for(const x of extras)if(!x||!/^((ausencia|ausencia-anulada|envio|retrato|parcial)-\d{4}-\d{2}-\d{2}|versoes-A\d{6,})$/.test(x.id))falha('Marcação de dia inválida no arquivo.');
   }
   const configValida=c=>c&&typeof c==='object'&&Array.isArray(c.para)&&Array.isArray(c.cc)&&Array.isArray(c.categorias)&&c.categorias.length&&c.jornada?{...c,id:'main',jornadas:Array.isArray(c.jornadas)&&c.jornadas.every(j=>j&&typeof j.desde==='string'&&Array.isArray(j.dias))?c.jornadas:undefined,rotinas:Array.isArray(c.rotinas)?c.rotinas:undefined}:null;
-  const antigosOk=l=>(Array.isArray(l)?l:[]).filter(x=>x&&x.tipo==='antigo'&&isDia(x.dia)&&x.id==='antigo-'+x.dia&&Array.isArray(x.itens)&&x.itens.every(i=>i&&typeof i.texto==='string'&&Array.isArray(i.sub)));
+  const marcasOk=l=>Object.fromEntries(l.filter(k=>/^A\d{6,}$/.test(k)).map(k=>[k,true]));
+  const itensOk=l=>Array.isArray(l)&&l.every(i=>i&&typeof i.texto==='string'&&Array.isArray(i.sub)&&i.sub.every(y=>typeof y==='string'));
+  const antigosOk=l=>(Array.isArray(l)?l:[]).filter(x=>x&&x.tipo==='antigo'&&isDia(x.dia)&&x.id==='antigo-'+x.dia&&itensOk(x.itens)&&itensOk(x.tarefas)&&typeof x.assunto==='string'&&Array.isArray(x.docs)&&x.docs.every(i=>typeof i==='string')&&(!x.enviadoEm||!isNaN(Date.parse(x.enviadoEm))));
   async function importarTudo(o){
     if(!o||typeof o!=='object'||Array.isArray(o)||o.versao!==1)throw new Error('O arquivo não é um backup versão 1 deste registro.');
     for(const k of['atividades','evidencias','selos','pendencias','auditoria'])if(!Array.isArray(o[k]))throw new Error('Campo ausente no backup: '+k+'.');
@@ -1268,7 +1270,7 @@ function makeApp(store,now=()=>Date.now()){
     const cfgNova=configValida(o.config);
     const ops=[...o.atividades.map(a=>['activities',a]),...o.evidencias.map(({base64,semConteudo:_s,grande:_g,...m})=>['evidences',{...m,gravada:false}]),
       ...o.selos.map(x=>['days',x]),...o.pendencias.map(x=>['pendings',x]),...extras.map(x=>['config',x]),...o.auditoria.map(x=>['audit',x])];
-    ops.push(...antigosOk(o.antigos).map(x=>['documents',x]));if(o.destaques&&typeof o.destaques==='object')ops.push(['config',{id:'destaques',m:Object.fromEntries(Object.keys(o.destaques).filter(k=>/^A\d{6,}$/.test(k)).map(k=>[k,true]))}]);
+    ops.push(...antigosOk(o.antigos).map(x=>['documents',x]));if(o.destaques&&typeof o.destaques==='object')ops.push(['config',{id:'destaques',m:marcasOk(Object.keys(o.destaques))}]);
     if(o.origemPendencias)ops.push(['config',{...o.origemPendencias,id:'origem-pend'}]);
     // Confere tudo em memória antes de gravar qualquer coisa.
     const ensaio=memStore();await ensaio.lote(ops);
@@ -1476,7 +1478,7 @@ function makeApp(store,now=()=>Date.now()){
       await wf(dir,'auditoria.log',await lacrar((await audit()).map(canon).join('\n')));
       await wf(dir,'selos.json',await lacrar(canon((await store.all('days')).sort((x,y)=>x.day<y.day?-1:1))));
       await wf(dir,'pendencias.json',await lacrar(canon(await store.all('pendings'))));
-      const an=await antigos();if(an.length)await wf(dir,'historico-antigo.json',await lacrar(canon({antigos:an})));
+      const an=await antigos(),de8=await destaques();if(an.length||Object.keys(de8).length||await dir.getFileHandle('historico-antigo.json').then(()=>true,()=>false))await wf(dir,'historico-antigo.json',await lacrar(canon({antigos:an,destaques:de8})));
       for(const pp of await store.all('pendings'))for(const f of pp.fotos||[]){const mk='pfoto-'+f.id;if(await store.get('config',mk))continue;const bb=await store.get('evidenceBytes',f.id);if(!bb)continue;await wf(dir,'fotos-pendencias/'+f.id.replace(/[^A-Za-z0-9-]/g,'_')+'.bin',bb.bytes);await store.put('config',{id:mk,em:new Date(now()).toISOString()})}
       st.ultima=new Date(now()).toISOString();st.erro=null;await fila();return true;
     }catch(e){st.erro=e.message;await fila();await log('backup.falha',{erro:e.message.slice(0,120)});return false}
@@ -1591,7 +1593,7 @@ function makeApp(store,now=()=>Date.now()){
       ...atividades.map(x=>['activities',x]),...evidencias.map(x=>['evidences',x]),...selos.map(x=>['days',x]),...pend.map(x=>['pendings',x]),...extras.map(x=>['config',x]),...auditoria.map(x=>['audit',x]),
       ['config',{id:'seq',A:maiorSeq('A',atividades,auditoria),V:maiorSeq('V',evidencias,auditoria)}]];
     if(cfgNova)ops.push(['config',cfgNova]);
-    try{ops.push(...antigosOk(JSON.parse(await txt(root,'historico-antigo.json')).antigos).map(x=>['documents',x]))}catch(e){}
+    try{const h=JSON.parse(await txt(root,'historico-antigo.json'));ops.push(...antigosOk(h.antigos).map(x=>['documents',x]));if(h.destaques)ops.push(['config',{id:'destaques',m:marcasOk(Object.keys(h.destaques))}])}catch(e){}
     await store.lote(ops);dir=root;
     r.atividades=atividades.length;r.evidencias=bytes.size;
     await log('pasta.restaurar',{atividades:r.atividades,evidencias:r.evidencias,problemas:r.problemas.length});
@@ -1789,7 +1791,7 @@ function makeApp(store,now=()=>Date.now()){
     for(const k of CFG_S)if(c[k]!==undefined)C.set(k,c[k]);
     for(const k of CFG_M)for(const x in c[k]||{})C.set(k+':'+x,c[k][x]);
     const m=(l,k='id')=>new Map(l.map(x=>[x[k],x]));
-    return{A:m(await store.all('activities')),V:new Map(cf.filter(x=>/^versoes-/.test(x.id)).map(x=>[x.atividade,x])),E:m(await store.all('evidences')),P:m(await store.all('pendings')),D:m(await store.all('days')),X:m(cf.filter(x=>EXTRA.test(x.id))),S:m(cf.filter(x=>/^sobra-/.test(x.id))),C};
+    return{A:m(await store.all('activities')),V:new Map(cf.filter(x=>/^versoes-/.test(x.id)).map(x=>[x.atividade,x])),E:m(await store.all('evidences')),P:m(await store.all('pendings')),D:m(await store.all('days')),X:m(cf.filter(x=>EXTRA.test(x.id))),S:m(cf.filter(x=>/^sobra-/.test(x.id))),C,N:m(await antigos()),Q:new Map(Object.entries(await destaques()))};
   }
   async function hashes(s){
     const H=new Map();
@@ -1798,13 +1800,16 @@ function makeApp(store,now=()=>Date.now()){
     for(const[id,p]of s.P)H.set('p:'+id,await h16(vistaPend(p)));
     for(const[id,x]of s.X)H.set('x:'+id,await h16(x));
     for(const[k,v]of s.C)H.set('c:'+k,await h16(v));
+    // O nome do arquivo de origem e o aviso de repetido não contam como diferença.
+    for(const[id,{arquivo,repetido,...x}]of s.N)H.set('n:'+id,await h16(x));
+    for(const id of s.Q.keys())H.set('q:'+id,'1');
     return H;
   }
   // Pacote deste aparelho: textos e índices. O conteúdo das evidências nunca vai.
   async function pacote(){
     const ap=await aparelho();if(!ap)throw new Error('Ligue os aparelhos primeiro.');
     const s=await estado(),lim=({gravada,...e})=>({...e,ap:e.ap||ap.uid,apNome:e.apNome||ap.nome}),v=[...s.V.values()];
-    const d={principal:ap.principal,atividades:[...s.A.values()],versoes:v,evidencias:[...s.E.values()].map(lim),selos:[...s.D.values()],pendencias:[...s.P.values()].map(({fotos,...p})=>({...p,fotos:[]})),extras:[...s.X.values()],ajustes:[...s.C],sobras:[...s.S.values()].map(x=>({...x,evs:(x.evs||[]).map(lim)})),
+    const d={principal:ap.principal,atividades:[...s.A.values()],versoes:v,evidencias:[...s.E.values()].map(lim),selos:[...s.D.values()],pendencias:[...s.P.values()].map(({fotos,...p})=>({...p,fotos:[]})),extras:[...s.X.values()],ajustes:[...s.C],sobras:[...s.S.values()].map(x=>({...x,evs:(x.evs||[]).map(lim)})),antigos:[...s.N.values()],destaques:[...s.Q.keys()].sort(),
       resolvidos:((await store.get('config','sync-resolvidos'))||{m:{}}).m,resolvidas:((await store.get('config','sync-resolvidas'))||{m:{}}).m};
     return{app:'registro-trabalhos',tipo:'aparelho',versao:1,aparelho:{uid:ap.uid,nome:ap.nome},geradoEm:new Date(now()).toISOString(),sha:await sha256(canon(d)),dados:d};
   }
@@ -1815,6 +1820,7 @@ function makeApp(store,now=()=>Date.now()){
     for(const k of['atividades','versoes','evidencias','selos','pendencias','extras','ajustes','sobras'])if(!Array.isArray(d[k]))throw new Error('Cópia de aparelho incompleta.');
     if(d.extras.some(x=>!x||!EXTRA.test(x.id))||d.versoes.some(x=>!x||x.id!=='versoes-'+x.atividade||!Array.isArray(x.lista))||d.sobras.some(x=>!x||!/^sobra-A\d{6,}-[0-9a-f]{16}$/.test(x.id)||!x.atividade)||d.ajustes.some(x=>!Array.isArray(x)||!(CFG_S.includes(x[0])||CFG_M.includes(String(x[0]).split(':')[0]))))throw new Error('Cópia de aparelho com dados inválidos.');
     validarDados({atividades:[...d.atividades,...d.sobras.filter(x=>!d.atividades.some(a=>a.id===x.atividade.id)).map(x=>x.atividade).filter((a,i,l)=>l.findIndex(y=>y.id===a.id)===i)],evidencias:d.evidencias,selos:d.selos,pendencias:d.pendencias,auditoria:[],extras:[...d.extras,...d.versoes]});
+    if(d.antigos!==undefined&&(!Array.isArray(d.antigos)||antigosOk(d.antigos).length!==d.antigos.length||!Array.isArray(d.destaques)||Object.keys(marcasOk(d.destaques)).length!==new Set(d.destaques).size))throw new Error('Cópia de aparelho com histórico inválido.');
     if(!await cadeiaOk(d.atividades,d.evidencias,d.selos,[...d.extras,...d.versoes]))throw new Error('Os dias fechados do outro aparelho não conferem. Nada foi juntado.');
     return d;
   }
@@ -1828,12 +1834,12 @@ function makeApp(store,now=()=>Date.now()){
     const de=p.aparelho;if(de.uid===ap.uid)return{igual:true};
     if(ap.principal&&d.principal)throw new Error('Há dois aparelhos principais: este e "'+de.nome+'". Só um pode fechar dias. Troque em um deles.');
     const B=((await store.get('config','sync-base-'+de.uid))||{m:{}}).m,s=await estado(),antes=await estado(),r={novas:0,alteradas:0,apagadas:0,fechados:0,reabertos:0,sobras:0,conflitos:0},mover=[],apagarBytes=[];
-    const T={A:new Map(d.atividades.map(x=>[x.id,x])),V:new Map(d.versoes.map(x=>[x.atividade,x])),E:new Map(d.evidencias.map(x=>[x.id,x])),P:new Map(d.pendencias.map(x=>[x.id,x])),D:new Map(d.selos.map(x=>[x.id,x])),X:new Map(d.extras.map(x=>[x.id,x])),C:new Map(d.ajustes),S:new Map()};
+    const T={A:new Map(d.atividades.map(x=>[x.id,x])),V:new Map(d.versoes.map(x=>[x.atividade,x])),E:new Map(d.evidencias.map(x=>[x.id,x])),P:new Map(d.pendencias.map(x=>[x.id,x])),D:new Map(d.selos.map(x=>[x.id,x])),X:new Map(d.extras.map(x=>[x.id,x])),C:new Map(d.ajustes),S:new Map(),N:new Map((d.antigos||[]).map(x=>[x.id,x])),Q:new Map((d.destaques||[]).map(k=>[k,true]))};
     const resolvidas=((await store.get('config','sync-resolvidas'))||{m:{}}).m,meusRes=((await store.get('config','sync-resolvidos'))||{m:{}}).m,pular=new Set();
     // 1. Mesmo número em registros diferentes, de antes de ligar: o aparelho que não é principal renumera o dele.
     for(const[id,t]of T.A){const l=s.A.get(id);if(!l||l.criadoEm===t.criadoEm)continue;
-      if(ap.principal){pular.add('a:'+id);for(const e of T.E.values())if(e.atividade===id)pular.add('e:'+e.id);continue}
-      const n=await nextId('A');s.A.delete(id);s.A.set(n,{...l,id:n});const v=s.V.get(id);if(v){s.V.delete(id);s.V.set(n,{...v,id:'versoes-'+n,atividade:n})}
+      if(ap.principal){pular.add('a:'+id);pular.add('q:'+id);for(const e of T.E.values())if(e.atividade===id)pular.add('e:'+e.id);continue}
+      const n=await nextId('A');s.A.delete(id);s.A.set(n,{...l,id:n});if(s.Q.delete(id))s.Q.set(n,true);const v=s.V.get(id);if(v){s.V.delete(id);s.V.set(n,{...v,id:'versoes-'+n,atividade:n})}
       for(const e of s.E.values())if(e.atividade===id)s.E.set(e.id,{...e,atividade:n});
       for(const q of s.P.values())if(q.atividadeId===id||q.atividadeOrigem===id)s.P.set(q.id,{...q,...(q.atividadeId===id?{atividadeId:n}:{}),...(q.atividadeOrigem===id?{atividadeOrigem:n}:{})});
       for(const a of s.A.values())if(a.retificaId===id)s.A.set(a.id,{...a,retificaId:n});
@@ -1875,7 +1881,9 @@ function makeApp(store,now=()=>Date.now()){
     const HL=await hashes(s),HT=await hashes(T),base={},conf=[];
     for(const k of new Set([...HT.keys(),...Object.keys(B)])){
       if(pular.has(k))continue;
-      const t=k[0],id=k.slice(2),L=HL.get(k),R=HT.get(k),b=B[k],M={a:'A',e:'E',p:'P',x:'X',c:'C'}[t];
+      const t=k[0],id=k.slice(2),L=HL.get(k),R=HT.get(k),b=B[k],M={a:'A',e:'E',p:'P',x:'X',c:'C',n:'N',q:'Q'}[t];
+      // Aparelho em versão anterior à 2.1 não manda estes dois: a falta não quer dizer que apagou.
+      if((t==='n'||t==='q')&&d.antigos===undefined){if(b!==undefined)base[k]=b;continue}
       const guardar=()=>{if(R)base[k]=R};
       const usar=()=>{
         const v=T[M].get(id);
@@ -1892,6 +1900,9 @@ function makeApp(store,now=()=>Date.now()){
       }
       if(L===R){guardar();if(t==='p'){const l=s.P.get(id),q=T.P.get(id);if(l&&l.sujo&&!q.sujo&&q.noTarefas){const n={...l,noTarefas:true};delete n.sujo;delete n.reaberta;delete n.excluir;s.P.set(id,n)}}continue}
       if(!R){
+        // Apagar o histórico importado vale só para o aparelho onde foi apagado.
+        if(t==='n')continue;
+        if(t==='q'){if(L!==undefined&&L===b){s.Q.delete(id);r.alteradas++}continue}
         if(L!==undefined&&L===b){
           if(t==='a'){s.A.delete(id);s.V.delete(id)}else if(t==='e'){s.E.delete(id);apagarBytes.push(id)}else s[M].delete(id);
           r.apagadas++;
@@ -1903,6 +1914,8 @@ function makeApp(store,now=()=>Date.now()){
       if(b===L||(d.resolvidos||{})[k]===L){usar();continue}
       if(meusRes[k]===R){guardar();continue}
       if(t==='c'||t==='x'){if(d.principal)usar();else guardar();continue}
+      // Mesmo dia importado de arquivos diferentes: fica o envio mais recente nos dois aparelhos.
+      if(t==='n'){const x=T.N.get(id).enviadoEm||'',y=s.N.get(id).enviadoEm||'';if(x>y||(x===y&&R>L))usar();else guardar();continue}
       conf.push({k,uid:de.uid,nome:de.nome,tipo:t,meu:t==='a'?s.A.get(id):s[M].get(id),outro:T[M].get(id),outraVersao:t==='a'?T.V.get(id)||null:undefined,hash:R});if(b!==undefined)base[k]=b;
     }
     if(r.apagadas>20&&!op.confirmado)throw new Error('O outro aparelho apagou '+r.apagadas+' registros de uma vez. Por segurança, nada foi juntado. Confira se ele foi limpo ou restaurado.');
@@ -1914,6 +1927,8 @@ function makeApp(store,now=()=>Date.now()){
     // 5. Grava só o que mudou, de uma vez.
     const ops=[],dias=new Set(),dif=(st1,a,b2)=>{for(const[k,v]of b2)if(!a.has(k)||canon(a.get(k))!==canon(v)){ops.push([st1,v]);if(v.diaRef||v.dia||v.day)dias.add(v.diaRef||v.dia||v.day)}for(const[k,v]of a)if(!b2.has(k)){ops.push([st1,null,v.id]);if(v.diaRef||v.dia||v.day)dias.add(v.diaRef||v.dia||v.day)}};
     dif('activities',antes.A,s.A);dif('evidences',antes.E,s.E);dif('pendings',antes.P,s.P);dif('days',antes.D,s.D);dif('config',antes.X,s.X);dif('config',antes.V,s.V);dif('config',antes.S,s.S);
+    for(const[id,x]of s.N)if(antes.N.get(id)!==x&&canon(antes.N.get(id)||null)!==canon(x))ops.push(['documents',x]);
+    if([...antes.Q.keys()].sort().join()!==[...s.Q.keys()].sort().join())ops.push(['config',{id:'destaques',m:marcasOk([...s.Q.keys()])}]);
     if(canon([...antes.C].sort())!==canon([...s.C].sort())){const c=await getConfig();for(const k of CFG_M)c[k]={};for(const[k,v]of s.C){const[m,...x]=k.split(':');if(CFG_M.includes(m))c[m][x.join(':')]=v;else c[k]=v}ops.push(['config',c])}
     const velhos=((await store.get('config','sync-conflitos'))||{lista:[]}).lista.filter(x=>x.uid!==de.uid);r.conflitos=conf.length;
     const mudou=ops.length;
@@ -1970,7 +1985,7 @@ function makeApp(store,now=()=>Date.now()){
   const vizinho=(tipo,ref,n)=>{const p=periodoDe(tipo,ref);if(tipo==='semana')return somaD(p.de,7*n);const d=new Date(p.de+'T12:00:00Z');d.setUTCMonth(d.getUTCMonth()+n*({mes:1,semestre:6,ano:12}[tipo]));return d.toISOString().slice(0,10)};
   const destaques=async()=>((await store.get('config','destaques'))||{m:{}}).m;
   // A marca fica fora da atividade: dá para destacar um registro de dia fechado sem mudar o que foi fechado.
-  async function destacar(id,sim){if(!await store.get('activities',id))throw new Error('Atividade inexistente.');const m=await destaques();if(sim)m[id]=true;else delete m[id];await store.put('config',{id:'destaques',m})}
+  async function destacar(id,sim){if(!await store.get('activities',id))throw new Error('Atividade inexistente.');const m=await destaques();if(sim)m[id]=true;else delete m[id];await store.put('config',{id:'destaques',m});await flush()}
   async function relatorio(de,ate,titulo,pessoal=false){
     const no=k=>k>=de&&k<=ate,cfg=await getConfig(),s=await lerSituacoes(),rows=(await buscar({de,ate})).sort((x,y)=>x.diaRef!==y.diaRef?(x.diaRef<y.diaRef?-1:1):porHora(x,y)),des=await destaques(),hoje=s.hoje;
     const r={de,ate,titulo,pessoal,nome:cfg.nome||'',total:rows.length,status:{'Concluída':0,'Em andamento':0,'Aguardando':0},min:0,comTempo:0,evidencias:0,retroativos:0,retificacoes:0},cat=new Map(),porMes=diffDias(de,ate)>62,porDia=diffDias(de,ate)<10,b=new Map(),chave=k=>porMes?k.slice(0,7):porDia?k:segunda(k);r.granTxt=porMes?'por mês':porDia?'por dia':'por semana';r.granCab=porMes?'Mês':porDia?'Dia':'Semana';
